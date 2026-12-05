@@ -77,3 +77,33 @@ test('late rejection for an old session retries with the current session', async
   await api.request('queryPlants');
   assert.deepEqual(tokens, ['old', 'new']);
 });
+
+test('both system exceptions recover through a single full-day history request', async () => {
+  const api = new WatchPowerApi();
+  const dev = { sn: 'test', pn: 'collector', devaddr: 2, devcode: 2451 };
+  const actions = [];
+  api.request = async (action, params) => {
+    actions.push(action);
+    if (action !== 'queryDeviceDataOneDay') throw Object.assign(failure('ERR_SYSTEM_EXCEPTION'), { action });
+    assert.deepEqual(params, { ...dev, date: '2026-12-05', i18n: 'en_US', source: '1' });
+    return { dat: { title: [{ title: 'Timestamp' }, { title: 'Grid Voltage' }], row: [
+      { field: ['2026-12-05 11:33:42', '202.3'] }, { field: ['2026-12-05 10:19:38', '204.2'] },
+    ] } };
+  };
+  const result = await api.dashboardReading(dev, ['2026-12-05']);
+  assert.ok(result.historical);
+  assert.deepEqual(result.points.map((p) => p.val), ['2026-12-05 11:33:42', '202.3']);
+  assert.deepEqual(actions, ['queryDeviceLastData', 'queryDeviceDataOneDayPaging', 'queryDeviceDataOneDay']);
+});
+
+test('a full-day result replaces earlier pages instead of double-counting them', async () => {
+  const api = new WatchPowerApi();
+  api.request = async (action, params) => {
+    if (params.page === 1) throw Object.assign(failure('ERR_SYSTEM_EXCEPTION'), { action });
+    const batch = action === 'queryDeviceDataOneDay' ? 210 : 200;
+    return { dat: { title: [{ title: 'Time' }], row: Array.from({ length: batch }, (_, i) => ({ field: [i] })) } };
+  };
+  const { rows } = await api.dayHistory({}, '2026-12-05');
+  assert.equal(rows.length, 210);
+  assert.deepEqual(rows[209], [209]);
+});
