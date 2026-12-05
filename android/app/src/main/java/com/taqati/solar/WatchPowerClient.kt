@@ -102,7 +102,7 @@ class WatchPowerClient(
         val sign = if (isAuth) sha1(salt + session.pwdHash + actionStr) else sha1(salt + session.secret + session.token + actionStr)
         val url = buildString {
             append(profile.base).append("?sign=").append(sign).append("&salt=").append(salt)
-            if (!isAuth) append("&token=").append(session.token)
+            if (!isAuth) append("&token=").append(quotePlus(session.token))
             append(actionStr)
         }
         val body = try {

@@ -40,6 +40,7 @@ const ERROR_AR = {
   ERR_USR_NOT_FOUND: 'المستخدم غير موجود',
   ERR_NO_RECORD: 'لا توجد بيانات',
   ERR_NOT_FOUND_COMPANY_KEY: 'مفتاح الشركة غير معروف',
+  ERR_SIGN: 'رفض WatchPower توقيع الطلب (ERR_SIGN)',
   ERR_TOKEN_EXPIRE: 'انتهت الجلسة',
   ERR_NO_AUTH: 'لا توجد صلاحية',
   ERR_DEV_OFFLINE: 'الجهاز غير متصل',
@@ -131,11 +132,12 @@ export class WatchPowerApi {
     const salt = String(Date.now());
     let actionStr = `&action=${action}`;
     for (const [k, v] of Object.entries(params)) actionStr += `&${k}=${quotePlus(v)}`;
+    const { token, secret } = this;
     const sign = isAuth
       ? await sha1(salt + this.pwdHash + actionStr)
-      : await sha1(salt + this.secret + this.token + actionStr);
+      : await sha1(salt + secret + token + actionStr);
     let url = `${p.base}?sign=${sign}&salt=${salt}`;
-    if (!isAuth) url += `&token=${this.token}`;
+    if (!isAuth) url += `&token=${quotePlus(token)}`;
     url += actionStr;
 
     let data;
@@ -155,11 +157,12 @@ export class WatchPowerApi {
       // انتهاء الجلسة أو رفض التوقيع: نعيد الدخول مرة واحدة
       const sessionErr = /TOKEN|AUTH|SIGN|VERIF/.test(data.desc || '');
       if (!isAuth && retry && sessionErr) {
-        await this.authenticate();
+        if (!this.token || (this.token === token && this.secret === secret)) await this.authenticate();
         return this.request(action, params, false);
       }
       const err = new ApiError(errorAr(data.desc, data.err), data.err);
       err.desc = data.desc || '';
+      err.action = action;
       throw err;
     }
     return data;
@@ -228,9 +231,19 @@ export class WatchPowerApi {
     try {
       return { points: await this.lastData(dev), historical: false };
     } catch (error) {
-      if (!/^ERR_SYSTEM_EXCEPTION\b/.test(error.desc || '')) throw error;
+      if ((error.action && error.action !== 'queryDeviceLastData') ||
+          !/^ERR_(SYSTEM_EXCEPTION|SIGN)\b/.test(error.desc || '')) throw error;
+      const directCode = error.desc.match(/^ERR_[A-Z_]+/)[0];
       for (const date of dates) {
-        const { titles, rows } = await this.dayHistory(dev, date);
+        let history;
+        try {
+          history = await this.dayHistory(dev, date);
+        } catch (historyError) {
+          const stage = historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
+          const reason = historyError.desc?.match(/^ERR_[A-Z_]+/)?.[0] || 'تعذّر الاتصال';
+          throw new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
+        }
+        const { titles, rows } = history;
         const index = titles.findIndex((title) => /^(timestamp|time|date)$/i.test(String(title).trim()));
         let latest;
         let latestTs = 0;
@@ -247,7 +260,7 @@ export class WatchPowerApi {
           return { points, historical: true };
         }
       }
-      throw error;
+      throw new ApiError(`القراءة المباشرة (${directCode}) · لا توجد عيّنة مؤرّخة صالحة في سجل اليوم أو الأمس`, error.code);
     }
   }
 
