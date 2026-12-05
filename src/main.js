@@ -679,13 +679,16 @@ async function refresh(manual = false) {
   state.loading = true;
   renderHeader();
   try {
-    const points = state.demo ? demoPoints(Date.now(), state.demoSky) : await api.lastData(d);
+    const serverDay = dayKey(Date.now() - tzOffset());
+    const { points, historical } = state.demo
+      ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
+      : await api.dashboardReading(d, [serverDay, addDays(serverDay, -1)]);
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
     // ولا يُستنتج منها فرق توقيت خاطئ، ثم نجلب الجهاز الحالي فوراً
     if (sn() !== d.sn) { state.switched = true; return; }
     if (!points.length) throw new ApiError('الجهاز لم يرسل أي بيانات بعد');
     let model = normalize(points, state.prefs.staleMin, tzOffset());
-    if (!state.demo) {
+    if (!state.demo && !historical) {
       learnOffset(model.rawTs);
       model = normalize(points, state.prefs.staleMin, tzOffset());
     }
