@@ -56,6 +56,9 @@ function check(name, cond, info = '') {
 
 async function newPage(browser, { viewport = { width: 390, height: 844 }, scheme = 'light', api, loggedIn = true, prefs, storage = {}, release = relOf(VER), locale } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: scheme, acceptDownloads: true, ...(locale ? { locale } : {}) });
+  // اختبار وجهة زري المتجر والتحديث دون الاعتماد على استجابة الموقع الخارجي.
+  await ctx.route('https://play.google.com/store/apps/details?*', (route) => route.fulfill({ contentType: 'text/html', body: 'App listing' }));
+  await ctx.route('https://github.com/*/*/releases/download/**', (route) => route.fulfill({ contentType: 'text/html', body: 'Release asset' }));
   const page = await ctx.newPage();
   page.errors = [];
   page.calls = [];
@@ -152,6 +155,23 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       check('لا حركة تدفق مع قراءة قديمة', !(await page.$('.flow-line')) && !(await page.$('.arrow')));
       await page.screenshot({ path: path.join(OUT, 'stale-dark.png'), fullPage: true });
       check('بلا أخطاء JavaScript (انقطاع)', page.errors.length === 0, page.errors.join(' | '));
+      await page.context().close();
+    }
+
+    {
+      const row = points(Date.now() - 99 * 60000);
+      const page = await newPage(browser, { api: (action) => {
+        if (action === 'queryDeviceLastData') return { err: 1, desc: 'ERR_SYSTEM_EXCEPTION' };
+        if (action === 'queryDeviceDataOneDayPaging') return { err: 0, dat: {
+          title: row.map(({ title }) => ({ title })), row: [{ field: row.map(({ val }) => val) }],
+        } };
+      } });
+      await page.waitForSelector('.banner.warn');
+      check('القراءة الاحتياطية تعرض مصدرها ووقتها دون إعلان انقطاع الجهاز',
+        (await text(page, '.banner.warn')).includes('وقت العيّنة') &&
+        (await text(page, '.dev-sub')).includes('من السجل') && !!(await page.$('.gcards.stale')) &&
+        !(await text(page, '#view')).includes('الإنفرتر غير متصل') &&
+        !(await text(page, '#view')).includes('لا تمر طاقة الآن'));
       await page.context().close();
     }
 

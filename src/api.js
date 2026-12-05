@@ -1,3 +1,5 @@
+import { parseTs } from './model.js';
+
 // عميل خوادم WatchPower (منصة DessMonitor / ShineMonitor)
 // التوقيع: sha1(salt + sha1(password) + actionString) عند الدخول،
 // ثم sha1(salt + secret + token + actionString) لبقية الطلبات.
@@ -220,6 +222,33 @@ export class WatchPowerApi {
     if (Array.isArray(dat)) return dat;
     if (Array.isArray(dat?.data)) return dat.data;
     return [];
+  }
+
+  async dashboardReading(dev, dates) {
+    try {
+      return { points: await this.lastData(dev), historical: false };
+    } catch (error) {
+      if (!/^ERR_SYSTEM_EXCEPTION\b/.test(error.desc || '')) throw error;
+      for (const date of dates) {
+        const { titles, rows } = await this.dayHistory(dev, date);
+        const index = titles.findIndex((title) => /^(timestamp|time|date)$/i.test(String(title).trim()));
+        let latest;
+        let latestTs = 0;
+        for (const row of rows) {
+          const ts = parseTs(row[index]);
+          if (ts > latestTs && row.length === titles.length && row.some((value, i) =>
+            i !== index && !/^(id|sn)$/i.test(titles[i]) && value != null && String(value).trim() !== '')) {
+            latest = row;
+            latestTs = ts;
+          }
+        }
+        if (latest) {
+          const points = titles.map((title, i) => ({ title, val: latest[i], unit: '' }));
+          return { points, historical: true };
+        }
+      }
+      throw error;
+    }
   }
 
   // سجل يوم كامل: يعيد {titles, rows}
