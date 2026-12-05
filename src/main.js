@@ -14,7 +14,7 @@ import { WatchPowerApi, ApiError, errorAr } from './api.js';
 import { normalize, rowsToSamples, fmt, latinDigits, LOC, countAr, DAY, parseTs, setClock12, revalidate, gridPresent } from './model.js';
 import { trTitle, trValue, trUnit, isEmptyVal, warnAr } from './i18n.js';
 import {
-  store, SUMMARY_V, today, addDays, dayKey, shiftToDay, recordSample, localDay, summarize, cachedSummary, cacheSummary, toCsv, shareFile,
+  store, SUMMARY_V, today, addDays, dayKey, shiftToDay, recordSample, localDay, summarize, totals, cachedSummary, cacheSummary, toCsv, shareFile,
 } from './data.js';
 import { demoPoints, demoHistory } from './demo.js';
 import { icons } from './icons.js';
@@ -47,7 +47,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.2';
+const VERSION = '4.0.3';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -457,10 +457,9 @@ function openTour() {
 
 // ما الجديد في هذا الإصدار: يظهر مرة واحدة بعد التحديث
 const WHATS_NEW = [
-  'تصميم جديد كلياً: عاجي وأخضر عميق نهاراً، وزجاج فحمي بتوهج خفيف ليلاً، مع شريط تنقل عائم بخمسة تبويبات.',
-  'الرئيسية: الألواح والاستهلاك وشحن البطارية أو تفريغها بنظرة واحدة تحت المشهد. المشاهد الثلاثة كما هي.',
-  'التقارير كلها في مكان واحد: يوم (بأي تاريخ) وأسبوع وشهر وسنة وفترة تختارها، مع رسم تفاعلي ومقارنة وCSV وPDF.',
-  'الحاسبة صارت تبويباً، والتنبيهات مجمّعة حسب اليوم، و«المزيد» يعرض الإنفرتر وحالته واختصارات سريعة.',
+  'عند تعذّر القراءة المباشرة، تعرض الرئيسية آخر عيّنة متاحة من السجل مع وقتها الأصلي.',
+  'تُظهر تقارير الطاقة القياسات المفقودة بشرطة، وتحسب المتوسطات من الأيام التي تتوفر فيها قراءة.',
+  'لا يُحسب غياب قراءة الألواح ضمن ساعات الليل، ولا يُنسب الشحن إلى الشبكة عند غياب بيانات مصدره.',
 ];
 function openWhatsNew() {
   store.set('seenVersion', VERSION);
@@ -506,6 +505,7 @@ function connState() {
   const m = state.model;
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
   if (!m) return state.netError ? { cls: 'off', text: state.netError } : { cls: '', text: 'جارٍ التحميل…' };
+  if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
   if (m.stale) return { cls: 'off', text: `الإنفرتر غير متصل · آخر قراءة ${fmt.ago(m.age)}` };
   if (state.netError) return { cls: 'warn', text: 'لا يوجد اتصال · بيانات محفوظة' };
   return { cls: 'on', text: m.ts ? `آخر قراءة ${fmt.time(m.ts)} · ${fmt.ago(m.age)}` : 'متصل' };
@@ -573,6 +573,7 @@ function switchDevice(snv) {
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
+  if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
     return `<div class="banner off">${icons.offline}<span><b>الإنفرتر غير متصل بالخادم</b>آخر قراءة وصلت ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}). القيم المعروضة قديمة وقد يكون الإنفرتر مطفأً أو مفصولاً.</span></div>`;
@@ -660,6 +661,7 @@ function loadCache() {
   const c = store.get('last.' + sn(), null);
   if (c && !state.model) {
     state.model = normalize(c.points, state.prefs.staleMin, tzOffset());
+    state.model.historical = !!c.historical;
     state.fetchedAt = c.at;
     state.fromCache = true;
   }
@@ -692,6 +694,7 @@ async function refresh(manual = false) {
       learnOffset(model.rawTs);
       model = normalize(points, state.prefs.staleMin, tzOffset());
     }
+    model.historical = historical;
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -699,7 +702,7 @@ async function refresh(manual = false) {
     state.netError = null;
     state.fails = 0;
     if (!state.demo) {
-      store.set('last.' + d.sn, { points, at: state.fetchedAt });
+      store.set('last.' + d.sn, { points, historical, at: state.fetchedAt });
       // نحفظ الجلسة فقط إذا تجدّد الرمز حتى لا نكتب في التخزين المشفّر كل 30 ثانية
       if (api.session.token !== state.session?.token) {
         state.session = api.session;
@@ -707,9 +710,10 @@ async function refresh(manual = false) {
       }
       recordSample(d.sn, state.model);
     }
-    checkAlerts(state.model);
+    if (!historical || !model.stale) checkAlerts(state.model);
     pushWidget(state.model);
-    if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
+    if (manual && historical) toast('تم جلب آخر قراءة متاحة من السجل');
+    else if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
   } catch (err) {
     if (sn() !== d.sn) { state.switched = true; return; }
     state.fails++;
@@ -964,7 +968,7 @@ function eta(m) {
 
 // سطر الحالة: الاتصال · الوضع · ما تفعله البطارية · متى تكتمل أو إلى متى تكفي (بساعة فعلية)
 function statusBar(m, modeText, modeCls, e, live) {
-  const parts = [`<span class="sb-conn"><i></i>${live ? 'متصل' : 'غير متصل'}</span>`];
+  const parts = [`<span class="sb-conn"><i></i>${m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
   if (live) parts.push(`<span>${esc(modeText)}</span>`);
   if (live && m.batW > 10) parts.push(`<span class="sb-chg">تشحن <bdi>${fmt.wShort(m.batW)}</bdi></span>`);
   else if (live && m.batW < -10) parts.push(`<span class="sb-dis">تُفرّغ <bdi>${fmt.wShort(-m.batW)}</bdi></span>`);
@@ -973,7 +977,7 @@ function statusBar(m, modeText, modeCls, e, live) {
   return `<div class="status-bar ${modeCls}">${parts.join('<b class="sb-sep">·</b>')}</div>`;
 }
 
-const batState = (m) => (m.stale ? 'لا توجد قراءة حيّة' : m.batW > 10 ? `تشحن بقدرة ${fmt.w(m.batW)}` : m.batW < -10 ? `تُفرّغ بقدرة ${fmt.w(-m.batW)}` : 'في وضع الراحة');
+const batState = (m) => (m.stale ? 'لا توجد قراءة حيّة' : m.batW == null ? 'قدرة البطارية غير متاحة' : m.batW > 10 ? `تشحن بقدرة ${fmt.w(m.batW)}` : m.batW < -10 ? `تُفرّغ بقدرة ${fmt.w(-m.batW)}` : 'في وضع الراحة');
 
 // ================= الرئيسية =================
 // خط تدفق بأسهم تتحرك باتجاه الطاقة الفعلي، وسرعتها تزيد مع القدرة.
@@ -1033,7 +1037,7 @@ function viewHome() {
     return `<div class="kpis">
       ${tile('solar', 'k-solar', icons.sun, 'الألواح', kw(m.pvW), ku(m.pvW))}
       ${tile('load', 'k-load', icons.home, 'الاستهلاك', kw(m.outW), ku(m.outW))}
-      ${tile('battery', bw > 10 ? 'k-chg' : bw < -10 ? 'k-dis' : 'k-bat', icons.battery, bw > 10 ? 'شحن البطارية' : bw < -10 ? 'تفريغ البطارية' : 'البطارية', bw == null || Math.abs(bw) <= 10 ? (live ? 'مستقرة' : '—') : kw(bw), bw == null || Math.abs(bw) <= 10 ? '' : ku(bw))}
+      ${tile('battery', bw > 10 ? 'k-chg' : bw < -10 ? 'k-dis' : 'k-bat', icons.battery, bw > 10 ? 'شحن البطارية' : bw < -10 ? 'تفريغ البطارية' : 'البطارية', bw == null ? '—' : Math.abs(bw) <= 10 ? 'مستقرة' : kw(bw), bw == null || Math.abs(bw) <= 10 ? '' : ku(bw))}
     </div>`;
   })()}
   </div>
@@ -1053,11 +1057,11 @@ function viewHome() {
   <h3 class="sec-h">التفاصيل</h3>
   ${gridCards([
     ...[
-      { page: 'grid', title: 'كهرباء الشبكة', info: 'gridHours', icon: icons.grid, color: 'c-violet', value: m.gridV === null ? '—' : m.gridOn ? `${numAr(m.gridV, 1)} فولت` : 'مقطوعة', sub: m.gridOn ? (isLine ? 'تغذّي الحمل الآن' : 'متوفرة كاحتياط') : 'لا يوجد تيار' },
+      { page: 'grid', title: 'كهرباء الشبكة', info: 'gridHours', icon: icons.grid, color: 'c-violet', value: m.gridV === null ? '—' : m.gridOn ? `${numAr(m.gridV, 1)} فولت` : 'مقطوعة', sub: m.gridV == null ? 'جهد الشبكة غير متاح' : m.gridOn ? (isLine ? 'تغذّي الحمل الآن' : 'متوفرة كاحتياط') : 'لا يوجد تيار' },
     ].map((c) => (live ? c : { ...c, sub: 'آخر قيمة مسجّلة' })),
     // البطارية ظاهرة في المخطط والحلقة، فمكانها هنا للإنفرتر نفسه
     { page: 'device', title: 'الإنفرتر', icon: icons.inverter, color: m.stale ? 'c-slate' : m.fault ? 'c-pink' : 'c-green',
-      value: m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
+      value: m.historical && m.stale ? 'الحالة غير مؤكدة' : m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
   ], live ? '' : 'stale')}
   </div></div>`;
 }
@@ -1086,7 +1090,7 @@ function sceneParts(m, live, isLine) {
     },
     labels: {
       solar: { value: fmt.wShort(m.pvW), dim: !pv },
-      grid: { title: live && isLine && m.gridOn ? 'الشبكة تغذّي' : 'الشبكة', value: m.gridOn ? numAr(m.gridV) + ' فولت' : 'مقطوعة', dim: !(m.gridOn && live) },
+      grid: { title: live && isLine && m.gridOn ? 'الشبكة تغذّي' : 'الشبكة', value: m.gridV == null ? '—' : m.gridOn ? numAr(m.gridV) + ' فولت' : 'مقطوعة', dim: !(m.gridOn && live) },
       bat: { value: `${m.soc ?? '—'}%`, tag: batTag(m, live), dim: !live },
       load: { value: fmt.wShort(m.outW), dim: !((m.outW ?? 0) > 5 && live) },
     },
@@ -1117,7 +1121,8 @@ function sceneBody(m, live, isLine, sky, parts, sunset) {
 }
 
 const FLOW_NAMES = { sun: 'من الألواح', grid: 'من الشبكة', chg: 'شحن البطارية', dis: 'من البطارية', load: 'إلى البيت' };
-function flowLegend(flows) {
+function flowLegend(flows, live = true) {
+  if (!live) return '<div class="flow-legend"><span class="fl-none">لا توجد قراءة حديثة لتحديد اتجاه الطاقة</span></div>';
   const on = ['solar', 'grid', 'bat', 'load'].filter((k) => flows[k].on).map((k) => flows[k].kind);
   if (!on.length) return '<div class="flow-legend"><span class="fl-none">لا تمر طاقة الآن</span></div>';
   return `<div class="flow-legend">${on.map((k) => `<span class="fl k-${k}"><i></i>${FLOW_NAMES[k]}</span>`).join('')}</div>`;
@@ -1146,7 +1151,7 @@ function scene(m, live, isLine) {
   <section class="card flow-card scene ${body.cls} sky-${sky} ${live ? '' : 'stale'} ${pv ? 'pv-on' : ''} ${full ? 'bat-full' : ''} ${parts.flows.bat.on ? (parts.flows.bat.reverse ? 'bat-dis' : 'bat-chg') : ''}">
     ${body.html}
   </section>
-  ${flowLegend(parts.flows)}
+  ${flowLegend(parts.flows, live)}
   ${temps ? `<div class="tchips">${temps}</div>` : ''}
   ${story ? `<section class="story ${story.level}"><b>${esc(story.title)}</b><p>${esc(story.text)}</p></section>` : ''}
   ${state.demo ? `<div class="chips-sel demo-sky">${[['', 'الآن'], ['clear', 'مشمس'], ['partly', 'غائم جزئياً'], ['rain', 'ماطر'], ['night', 'ليل']].map(([k, l]) => `<button data-demo-sky="${k}" class="${(state.demoSky || '') === k ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}`;
@@ -1443,7 +1448,7 @@ function reportsHero() {
   const isToday = kind === 'day' && hd === today();
   // اليوم لم يكتمل: لا نسبة تغيّر مضللة مقابل يوم كامل
   const chg = (k, better) => { const c = p.days && !isToday ? change(t[k], p[k], better) : null; return c ? `<em class="trend ${c.cls}">${c.text}</em>` : ''; };
-  const cover = t.load > 0 ? Math.min(100, (t.pv / t.load) * 100) : null;
+  const cover = t.pv != null && t.load > 0 ? Math.min(100, (t.pv / t.load) * 100) : null;
   // الحلقة الأولى تفتح «ملاحظات على منظومتك» (التفاصيل والتوصيات)
   const ring = (v, cls, label, sub, page = '') => {
     const C = 2 * Math.PI * 44;
@@ -1780,30 +1785,6 @@ async function loadSummaries(dates, onProgress) {
   return sums;
 }
 
-function totals(sums) {
-  const ok = sums.filter((s) => s.count > 1);
-  const add = (k) => ok.reduce((a, s) => a + (s[k] || 0), 0);
-  const pv = add('pvKwh');
-  const load = add('loadKwh');
-  // المتوسط اليومي من الأيام المكتملة فقط؛ اليوم الجاري أو يوم ناقص البيانات يخفض المتوسط خطأً
-  const full = ok.filter((s) => s.date < today() && s.coveredH >= 18);
-  const base = full.length ? full : ok;
-  const avgOf = (k) => (base.length ? base.reduce((a, s) => a + (s[k] || 0), 0) / base.length : null);
-  const best = ok.reduce((b, s) => (s.pvKwh != null && (!b || s.pvKwh > b.pvKwh) ? s : b), null);
-  // الاستقلالية للفترة: موزونة بالاستهلاك، ومن الأيام التي عُرف فيها وضع التشغيل فقط
-  const ind = ok.filter((s) => s.independence != null && s.loadKwh > 0);
-  const indLoad = ind.reduce((a, s) => a + s.loadKwh, 0);
-  const independence = indLoad > 0 ? ind.reduce((a, s) => a + s.independence * s.loadKwh, 0) / indLoad : null;
-  // سحب الشبكة من الأيام التي يُعرف فيها فقط (تقدير)، مع عدد الأيام الناقصة
-  const g = ok.filter((s) => s.gridKwh != null);
-  const socs = ok.filter((s) => s.socMin != null);
-  return { days: ok.length, pv, load, avgPv: avgOf('pvKwh'), avgLoad: avgOf('loadKwh'), gridH: add('gridH'), batH: add('batH'), best,
-    solarChg: add('solarChgKwh'), gridChg: add('gridChgKwh'), independence,
-    grid: g.length ? g.reduce((a, s) => a + s.gridKwh, 0) : null, gridDays: g.length,
-    gridPartial: g.filter((s) => s.gridBasis === 'partial' && s.date < today()).length,
-    socMin: socs.length ? socs.reduce((m, s) => (s.socMin < m.socMin ? s : m)) : null };
-}
-
 async function loadRange(kind) {
   const off = kind === 'week' ? state.rep.weekOff : state.rep.monthOff;
   const dates = rangeDates(kind, off);
@@ -1957,7 +1938,7 @@ function pagePeriod() {
   const p = state.prefs;
   const gridCost = t.grid != null ? costOf(t.grid, p) : null;
   const saved = costOf(t.pv, p);
-  const cover = t.load > 0 && t.grid != null ? Math.max(0, Math.min(100, (1 - t.grid / t.load) * 100)) : null;
+  const cover = t.independence;
   const gridDay = r.sums.filter((s) => s.gridKwh != null).reduce((b, s) => (!b || s.gridKwh > b.gridKwh ? s : b), null);
   const lowDay = t.socMin;
   // جمل قصيرة بلغة عادية: ما يهم المستخدم من الأرقام
@@ -2098,7 +2079,7 @@ function sumsPdfSpec(title, subtitle, sums) {
   const p = state.prefs;
   const gc = t.grid != null ? costOf(t.grid, p) : null;
   const sv = costOf(t.pv, p);
-  const cover = t.load > 0 && t.grid != null ? Math.max(0, Math.min(100, (1 - t.grid / t.load) * 100)) : null;
+  const cover = t.independence;
   const short = (d) => fmt.day(d, { day: 'numeric', month: 'numeric' });
   return {
     title, subtitle, meta: pdfMeta(),
@@ -2386,7 +2367,7 @@ function pageDevice(m) {
   const section = (title, body, open = false) => `<details class="card fold" ${open ? 'open' : ''}><summary><h2>${esc(title)}</h2>${icons.chevL}</summary>${body}</details>`;
   return `
   ${section('الحالة التشغيلية', kv([
-    ['الاتصال', m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
+    ['الاتصال', m.historical ? '<span class="tag">قراءة من السجل</span>' : m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
     ['آخر قراءة', val(m.ts ? fmt.dateTime(m.ts) : null)],
     ['وضع التشغيل', val(m.mode ? trValue(m.mode) : null)],
     ['حالة الحمل', val(m.loadStatus ? trValue(m.loadStatus) : null)],
@@ -2457,7 +2438,7 @@ const groupOfSetting = (name) => {
 
 function pageEdit() {
   if (state.demo) return '<div class="empty">تعديل الإعدادات متاح بعد تسجيل الدخول بحسابك الحقيقي.</div>';
-  if (state.model?.stale) return `${banner()}<div class="empty bad">الإنفرتر غير متصل حالياً، ولن تصل إليه أي إعدادات حتى يعود الاتصال.</div>`;
+  if (state.model?.stale) return `${banner()}<div class="empty bad">لا تتوفر قراءة حديثة للتحقق من حالة الإنفرتر قبل تعديل الإعدادات.</div>`;
   let body;
   if (state.fieldsError) body = `<div class="empty bad">${esc(state.fieldsError)}</div><button class="btn ghost wide" id="loadFields">إعادة المحاولة</button>`;
   else if (!state.fields) body = '<div class="empty"><div class="spinner"></div>جارٍ تحميل قائمة الإعدادات…</div>';
@@ -2634,7 +2615,7 @@ async function loadPower(force = false) {
 
 function pagePower() {
   if (state.demo) return '<div class="empty">التحكم بأولوية مصدر الطاقة متاح بعد تسجيل الدخول بحسابك الحقيقي.</div>';
-  if (state.model?.stale) return `${banner()}<div class="empty bad">الإنفرتر غير متصل حالياً، فلا يمكن قراءة وضعه أو تغييره.</div>`;
+  if (state.model?.stale) return `${banner()}<div class="empty bad">يتطلب عرض وضع الإنفرتر أو تغييره قراءة حديثة.</div>`;
   const c = state.ctl || {};
   const log = store.get('ctl.' + sn(), []);
   const logHtml = log.length ? `<h3 class="sec-h">سجل التحويلات</h3><ul class="ctl-log card">${log.slice(0, 20).map((e) => `
@@ -3087,7 +3068,7 @@ function pageGridMeter() {
   const r = gridMeter(g.sums, today(), g.from);
   if (!r.start) return `${note}<div class="empty">لا توجد أيام يُعرف فيها وضع التشغيل بما يكفي لحساب استيراد الشبكة.</div>`;
   const all = gridMeter(g.sums, today());
-  const cell = (t, title) => { const c = costOf(t.load + t.chg, state.prefs); return stat(title, fmt.kwh(t.load + t.chg), 'ك.و.س', 'c-violet', t.days ? `${countAr(t.days, DAY)}${t.partial ? ` · ${t.partial} ناقصة` : ''}${c ? ` · ${costText(c)}` : ''}` : 'لا بيانات'); };
+  const cell = (t, title) => { const c = costOf(t.load + t.chg, state.prefs); return stat(title, fmt.kwh(t.days ? t.load + t.chg : null), 'ك.و.س', 'c-violet', t.days ? `${countAr(t.days, DAY)}${t.partial ? ` · ${t.partial} ناقصة` : ''}${c ? ` · ${costText(c)}` : ''}` : 'لا بيانات'); };
   return `${note}
   <div class="stats">${cell(r.today, 'اليوم')}${cell(r.week, 'آخر 7 أيام')}${cell(r.month, 'آخر 30 يوماً')}${cell(r.all, g.from ? 'منذ التاريخ المختار' : 'منذ بدء السجل')}</div>
   <section class="card"><div class="card-h"><h2>التفصيل منذ ${esc(fmt.day(r.start, { day: 'numeric', month: 'long', year: 'numeric' }))}</h2></div>
@@ -3246,7 +3227,7 @@ function viewMore() {
   if (state.page && pages[state.page]) return pages[state.page]();
   const themeName = { auto: 'تلقائي', dark: 'ليلي', light: 'نهاري' }[state.prefs.theme];
   const m = state.model;
-  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
+  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : m.historical ? ['warn', 'قراءة من السجل'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
   const temp = m && !m.stale && m.invTemp != null ? ` · <bdi>${Math.round(m.invTemp)}°</bdi>` : '';
   const group = (title, items) => `<h3 class="sec-h">${title}</h3>${listCards(items.filter(Boolean))}`;
   return `

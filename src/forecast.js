@@ -21,7 +21,7 @@ function weekStats(days) {
     out[k] = v.length ? avg(v) : null;
   }
   // استيراد الشبكة التقديري = ما غذّى البيت مباشرة + ما شحن البطارية
-  const g = days.filter((s) => s.gridLoadKwh != null).map((s) => s.gridLoadKwh + (s.gridChgKwh || 0));
+  const g = days.filter((s) => s.gridLoadKwh != null && s.gridChgKwh != null).map((s) => s.gridLoadKwh + (s.gridChgKwh || 0));
   out.gridKwh = g.length ? avg(g) : null;
   return out;
 }
@@ -124,7 +124,7 @@ export function accuracy(saved, sums, todayKey) {
 
 // ===== عدّاد كهرباء الشبكة (تقدير من وضع الشبكة، لا من عدّاد في الجهاز) =====
 export function gridMeter(sums, todayKey, from = null) {
-  const days = (sums || []).filter((s) => s && s.count > 1 && s.gridLoadKwh != null && (!from || s.date >= from)).sort((a, b) => a.date.localeCompare(b.date));
+  const days = (sums || []).filter((s) => s && s.count > 1 && s.gridLoadKwh != null && s.gridChgKwh != null && (!from || s.date >= from)).sort((a, b) => a.date.localeCompare(b.date));
   const tot = (list) => ({
     load: list.reduce((a, s) => a + s.gridLoadKwh, 0),
     chg: list.reduce((a, s) => a + (s.gridChgKwh || 0), 0),

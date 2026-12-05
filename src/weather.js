@@ -91,6 +91,7 @@ export const expectedPv = (kwp, rad) => (kwp > 0 && rad != null ? kwp * 1000 * (
  */
 export function sceneStory(m, w, { kwp = null, lowSoc = 30 } = {}) {
   if (!m) return null;
+  if (m.historical && m.stale) return { level: 'info', title: 'حالة الطاقة الآن غير معروفة', text: 'يعرض المشهد القيم المسجّلة وقت العيّنة.' };
   if (m.stale) return { level: 'bad', title: 'الإنفرتر غير متصل', text: 'لا تصل قراءات جديدة. القيم المعروضة آخر ما سُجّل.' };
   const pv = m.pvW ?? 0;
   const bat = m.batW ?? 0;

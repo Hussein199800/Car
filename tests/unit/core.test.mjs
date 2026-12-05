@@ -5,7 +5,7 @@ import { sha1, quotePlus } from '../../src/api.js';
 import { normalize, parseTs, countAr, fmt, rowsToSamples } from '../../src/model.js';
 import fs from 'node:fs';
 import { trTitle, trValue } from '../../src/i18n.js';
-import { summarize } from '../../src/data.js';
+import { summarize, totals, SUMMARY_V } from '../../src/data.js';
 import { smartTips } from '../../src/tips.js';
 
 const pad = (x) => String(x).padStart(2, '0');
@@ -203,11 +203,11 @@ test('ملخص الأيام الماضية يُخزَّن نهائياً فقط 
   const mem = new Map();
   globalThis.localStorage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k), get length() { return mem.size; }, key: (i) => [...mem.keys()][i] };
   const date = today(-2);
-  cacheSummary('X', { v: 3, date, count: 10, source: 'local' });
+  cacheSummary('X', { v: SUMMARY_V, date, count: 10, source: 'local' });
   assert.equal(cachedSummary('X', date), null, 'القراءات المحلية قد تكون جزئية');
-  cacheSummary('X', { v: 3, date, count: 10, source: 'server' });
+  cacheSummary('X', { v: SUMMARY_V, date, count: 10, source: 'server' });
   assert.equal(cachedSummary('X', date).source, 'server');
-  cacheSummary('X', { date: today(-3), count: 10, source: 'server' });
+  cacheSummary('X', { v: 3, date: today(-3), count: 10, source: 'server' });
   assert.equal(cachedSummary('X', today(-3)), null, 'ملخص بصيغة قديمة يُعاد حسابه بالحقول الجديدة');
   delete globalThis.localStorage;
 });
@@ -758,4 +758,26 @@ test('3.14: الكلفة بعملة المستخدم وسعر الصرف، بل�
   assert.equal(curCode({ currency: '$' }), 'USD');
   assert.equal(curCode({ currency: 'EUR' }), 'OTHER');
   assert.equal(fmtMoney(0.115, 'USD'), '0.12');
+});
+
+test('الفجوة وغياب القياس لا يتحولان إلى صفر، والصفر المقاس يبقى صفراً', () => {
+  const t = new Date('2026-12-01T10:00:00').getTime();
+  const day = (minutes, fields) => summarize('2026-12-01',
+    [0, minutes].map((m) => ({ ts: t + m * 60000, ...fields })), 'server');
+  const gap = day(60, { pvW: 900, outW: 1000 });
+  assert.equal(gap.pvKwh, null);
+  assert.equal(gap.loadKwh, null);
+  const missing = day(15, { outW: 1000, batW: 500, mode: 'Line Mode' });
+  assert.equal(missing.loadKwh, 0.25);
+  assert.equal(missing.nightH, 0);
+  assert.equal(missing.nightLoadKwh, null);
+  assert.equal(missing.gridChgKwh, null);
+  assert.equal(missing.gridKwh, null);
+  const zero = day(15, { pvW: 0, outW: 0, batW: 0 });
+  assert.equal(zero.pvKwh, 0);
+  assert.equal(zero.nightLoadKwh, 0);
+  assert.equal(zero.nightH, 0.25);
+  assert.equal(totals([gap, missing]).avgLoad, 0.25);
+  assert.equal(totals([gap, missing]).pv, null);
+  assert.equal(totals([zero, missing]).pv, 0);
 });

@@ -69,17 +69,17 @@ const MAX_GAP_H = MAX_GAP_MS / 36e5; // فجوة أكبر من 20 دقيقة ت�
 const isLine = (m) => /line|utility|bypass/i.test(m || '');
 
 export function summarize(date, samples, source) {
-  const s = samples.filter((x) => x.ts);
-  let loadWh = 0, pvWh = 0, gridH = 0, batH = 0, coveredH = 0;
-  let chgWh = 0, disWh = 0, solarChgWh = 0, gridChgWh = 0, gridLoadWh = 0, nightLoadWh = 0, modeH = 0, nightH = 0, inferH = 0;
+  const s = samples.filter((x) => x.ts).sort((a, b) => a.ts - b.ts);
+  let loadWh = null, pvWh = null, gridH = 0, batH = 0, coveredH = 0;
+  let chgWh = null, disWh = null, solarChgWh = null, gridChgWh = null, gridLoadWh = 0, nightLoadWh = null, modeH = 0, nightH = 0, inferH = 0;
   for (let i = 1; i < s.length; i++) {
     const dt = (s[i].ts - s[i - 1].ts) / 36e5;
     if (dt <= 0 || dt > MAX_GAP_H) continue;
     const x = s[i];
     coveredH += dt;
     const grid = gridPresent(x.gridV, x.gridRatedV);
-    if (x.outW != null) loadWh += x.outW * dt;
-    if (x.pvW != null) pvWh += x.pvW * dt;
+    if (x.outW != null) loadWh = (loadWh ?? 0) + x.outW * dt;
+    if (x.pvW != null) pvWh = (pvWh ?? 0) + x.pvW * dt;
     if (grid) gridH += dt;
     if (/battery/i.test(x.mode || '') || (x.batW != null && x.batW < -20)) batH += dt;
     // من أين جاء شحن البطارية؟ الألواح تشحن بما لا يتجاوز إنتاجها، والباقي من الكهرباء
@@ -90,24 +90,28 @@ export function summarize(date, samples, source) {
     if (line === null) {
       if (x.gridV == null) { /* جهد الشبكة غير مقروء: يبقى غير معروف */ } else if (!grid) line = false;
       else if (x.batW != null && x.batW < -20) line = false;
-      else if (x.batW != null && x.outW != null && (x.pvW || 0) + 50 < x.outW) line = true;
+      else if (x.batW != null && x.outW != null && x.pvW != null && x.pvW + 50 < x.outW) line = true;
       if (line !== null) inferH += dt;
     }
     if (x.batW != null) {
       const chg = Math.max(0, x.batW), dis = Math.max(0, -x.batW);
-      chgWh += chg * dt;
-      disWh += dis * dt;
+      chgWh = (chgWh ?? 0) + chg * dt;
+      disWh = (disWh ?? 0) + dis * dt;
       // في وضع الشبكة يمرّ الحمل من الشبكة، والألواح تشحن البطارية أولاً وما نقص فمن الشبكة
-      const fromGrid = line ?? grid;
-      const solar = fromGrid ? Math.min(chg, Math.max(0, x.pvW || 0)) : chg;
-      solarChgWh += solar * dt;
-      gridChgWh += (chg - solar) * dt;
+      if (chg === 0 || line === false || (line === true && x.pvW != null)) {
+        const solar = line ? Math.min(chg, Math.max(0, x.pvW)) : chg;
+        solarChgWh = (solarChgWh ?? 0) + solar * dt;
+        gridChgWh = (gridChgWh ?? 0) + (chg - solar) * dt;
+      }
     }
-    if (line !== null) {
+    if (line !== null && (!line || x.outW != null)) {
       modeH += dt;
       if (line && x.outW != null) gridLoadWh += x.outW * dt;
     }
-    if ((x.pvW ?? 0) < 20 && x.outW != null) { nightLoadWh += x.outW * dt; nightH += dt; }
+    if (x.pvW != null && x.outW != null) {
+      nightLoadWh ??= 0;
+      if (x.pvW < 20) { nightLoadWh += x.outW * dt; nightH += dt; }
+    }
   }
   // عدّاد «إنتاج اليوم» في الجهاز قد يحمل قيمة الأمس لدقائق بعد منتصف الليل قبل أن يُصفَّر،
   // فنأخذ القيم بعد آخر تصفير فقط
@@ -129,7 +133,7 @@ export function summarize(date, samples, source) {
     if (fullAt === null && x.soc >= 100) fullAt = x;
   }
   const temps = s.map((x) => x.temp).filter((v) => v != null);
-  const kwh = (wh) => (s.length > 1 ? wh / 1000 : null);
+  const kwh = (wh) => (coveredH > 0 && wh != null ? wh / 1000 : null);
   // الاستقلالية: نسبة استهلاك البيت التي لم تأتِ من كهرباء الشبكة (لا مباشرة ولا عبر شحن البطارية).
   // نحسبها فقط إذا كان وضع التشغيل معروفاً في معظم الوقت، وإلا لا يمكن الفصل بدقة
   const knownPct = coveredH > 0 ? modeH / coveredH : 0;
@@ -138,16 +142,16 @@ export function summarize(date, samples, source) {
   // «جزئي» إذا غطّت القراءات أقل من 22 ساعة من يوم مضى، أو عُرف وضع الشبكة في أقل من 95% منها
   const past = date < dayKey();
   const gridBasis = knownPct < 0.5 || s.length < 2 ? null : (knownPct >= 0.95 && (!past || coveredH >= 22)) ? 'estimated' : 'partial';
-  const independence = modeKnown && loadWh > 0 ? Math.max(0, Math.min(100, (1 - (gridLoadWh + gridChgWh) / loadWh) * 100)) : null;
+  const independence = modeKnown && gridChgWh != null && loadWh > 0 ? Math.max(0, Math.min(100, (1 - (gridLoadWh + gridChgWh) / loadWh) * 100)) : null;
   return {
-    v: 3,
+    v: SUMMARY_V,
     date,
     source,
     count: s.length,
     // الإنتاج من عدّاد الجهاز نفسه إن وُجد، وإلا بالتكامل على قدرة الألواح
-    pvKwh: today.length ? Math.max(...today) / 1000 : s.length > 1 ? pvWh / 1000 : null,
+    pvKwh: today.length ? Math.max(...today) / 1000 : kwh(pvWh),
     pvFromMeter: today.length > 0,
-    loadKwh: s.length > 1 ? loadWh / 1000 : null,
+    loadKwh: kwh(loadWh),
     socMin: socs.length ? Math.min(...socs) : null,
     socMax: socs.length ? Math.max(...socs) : null,
     peakW: loads.length ? Math.max(...loads) : null,
@@ -163,7 +167,7 @@ export function summarize(date, samples, source) {
     gridChgKwh: kwh(gridChgWh),
     gridLoadKwh: gridBasis ? kwh(gridLoadWh) : null,
     // سحب الشبكة الكلي = حمل البيت في وضع الشبكة + ما شحن البطارية منها (بلا عدّ مرتين)
-    gridKwh: gridBasis ? kwh(gridLoadWh + gridChgWh) : null,
+    gridKwh: gridBasis && gridChgWh != null ? kwh(gridLoadWh + gridChgWh) : null,
     gridBasis,
     gridKnownPct: Math.round(knownPct * 100),
     inferredPct: coveredH > 0 ? Math.round((inferH / coveredH) * 100) : 0,
@@ -175,8 +179,8 @@ export function summarize(date, samples, source) {
   };
 }
 
-// ملخصات الإصدارات السابقة لا تحتوي الحقول الجديدة (v: 3 = حساب الشبكة بمصدره)، فنعيد حسابها مرة واحدة
-export const SUMMARY_V = 3;
+// تُعاد حسابات الملخصات القديمة لتمييز القياسات المفقودة من الصفر المقاس.
+export const SUMMARY_V = 4;
 export function cachedSummary(sn, date) {
   const c = store.get(`sum.${sn}.${date}`, null);
   return c && c.v === SUMMARY_V ? c : null;
@@ -214,4 +218,36 @@ export async function shareFile(name, text, { mime = 'text/csv;charset=utf-8', d
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+export function totals(sums) {
+  const ok = sums.filter((s) => s.count > 1);
+  const values = (days, key) => days.map((s) => s[key]).filter(Number.isFinite);
+  const sum = (numbers) => numbers.reduce((a, b) => a + b, 0);
+  const add = (key) => {
+    const known = values(ok, key);
+    return known.length ? sum(known) : null;
+  };
+  const pv = add('pvKwh');
+  const load = add('loadKwh');
+  // المتوسط اليومي من الأيام المكتملة فقط؛ اليوم الجاري أو يوم ناقص البيانات يخفض المتوسط خطأً
+  const full = ok.filter((s) => s.date < today() && s.coveredH >= 18);
+  const base = full.length ? full : ok;
+  const avgOf = (key) => {
+    const known = values(base, key);
+    return known.length ? sum(known) / known.length : null;
+  };
+  const best = ok.reduce((b, s) => (s.pvKwh != null && (!b || s.pvKwh > b.pvKwh) ? s : b), null);
+  // الاستقلالية للفترة: موزونة بالاستهلاك، ومن الأيام التي عُرف فيها وضع التشغيل فقط
+  const ind = ok.filter((s) => s.independence != null && s.loadKwh > 0);
+  const indLoad = ind.reduce((a, s) => a + s.loadKwh, 0);
+  const independence = indLoad > 0 ? ind.reduce((a, s) => a + s.independence * s.loadKwh, 0) / indLoad : null;
+  // سحب الشبكة من الأيام التي يُعرف فيها فقط (تقدير)، مع عدد الأيام الناقصة
+  const g = ok.filter((s) => s.gridKwh != null);
+  const socs = ok.filter((s) => s.socMin != null);
+  return { days: ok.length, pv, load, avgPv: avgOf('pvKwh'), avgLoad: avgOf('loadKwh'), gridH: add('gridH'), batH: add('batH'), best,
+    solarChg: add('solarChgKwh'), gridChg: add('gridChgKwh'), independence,
+    grid: g.length ? g.reduce((a, s) => a + s.gridKwh, 0) : null, gridDays: g.length,
+    gridPartial: g.filter((s) => s.gridBasis === 'partial' && s.date < today()).length,
+    socMin: socs.length ? socs.reduce((m, s) => (s.socMin < m.socMin ? s : m)) : null };
 }

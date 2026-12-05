@@ -155,6 +155,23 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const row = points(Date.now() - 99 * 60000);
+      const page = await newPage(browser, { api: (action) => {
+        if (action === 'queryDeviceLastData') return { err: 1, desc: 'ERR_SYSTEM_EXCEPTION' };
+        if (action === 'queryDeviceDataOneDayPaging') return { err: 0, dat: {
+          title: row.map(({ title }) => ({ title })), row: [{ field: row.map(({ val }) => val) }],
+        } };
+      } });
+      await page.waitForSelector('.banner.warn');
+      check('القراءة الاحتياطية تعرض مصدرها ووقتها دون إعلان انقطاع الجهاز',
+        (await text(page, '.banner.warn')).includes('وقت العيّنة') &&
+        (await text(page, '.dev-sub')).includes('من السجل') && !!(await page.$('.gcards.stale')) &&
+        !(await text(page, '#view')).includes('الإنفرتر غير متصل') &&
+        !(await text(page, '#view')).includes('لا تمر طاقة الآن'));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });

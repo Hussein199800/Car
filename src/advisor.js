@@ -24,15 +24,17 @@ export function analyze(sums, { todayKey, prefs = {}, ratedW = null, volts = nul
   const cap = capacityKwh(prefs.batteryAh, volts);
   const usable = cap ? cap * (1 - (prefs.cutoffSoc ?? 20) / 100) : null;
   const sum = (k) => days.reduce((a, s) => a + (s[k] || 0), 0);
+  const mean = (key) => avg(days.map((s) => s[key]).filter(Number.isFinite));
+  const discharge = mean('disKwh');
   const indep = days.filter((s) => s.independence != null);
 
   const r = {
     days: n,
     independence: indep.length ? avg(indep.map((s) => s.independence)) : null,
     independenceDays: indep.map((s) => ({ date: s.date, v: s.independence })),
-    avgPv: n ? sum('pvKwh') / n : null,
-    avgLoad: n ? sum('loadKwh') / n : null,
-    avgNight: n ? sum('nightLoadKwh') / n : null,
+    avgPv: mean('pvKwh'),
+    avgLoad: mean('loadKwh'),
+    avgNight: mean('nightLoadKwh'),
     solarChg: sum('solarChgKwh'),
     gridChg: sum('gridChgKwh'),
     cap, usable,
@@ -48,7 +50,7 @@ export function analyze(sums, { todayKey, prefs = {}, ratedW = null, volts = nul
     fullDays: fulls.length,
     avgFullTime: fulls.length ? avg(fulls.map((s) => minutesOfDay(s.fullAt))) : null,
     // دورة كاملة مكافئة = تفريغ ما يعادل سعة البطارية كاملة
-    cyclesPerDay: cap && n ? sum('disKwh') / n / cap : null,
+    cyclesPerDay: cap && discharge != null ? discharge / cap : null,
     soh: model ? healthReading(model) : null,
   };
 
@@ -92,7 +94,7 @@ function tips(r, days, { prefs, ratedW, model }) {
   // 4) وقت امتلاء البطارية = أفضل وقت للأحمال الكبيرة
   if (r.battery.avgFullTime != null && r.battery.avgFullTime < 15 * 60) {
     add('ok', 'وقت مناسب للأحمال الكبيرة', `تمتلئ بطاريتك عادة قرابة ${hhmm(r.battery.avgFullTime)} (في ${ofDays(r.battery.fullDays, n)}). بعدها شغّل الغسالة والمضخة والمكواة والشمس موجودة لتستفيد من الفائض بدل أن يضيع.`);
-  } else if (n >= 3 && r.battery.fullDays === 0) {
+  } else if (days.filter((s) => s.socMax != null).length === n && n >= 3 && r.battery.fullDays === 0) {
     add('warn', 'البطارية لا تمتلئ', `لم تصل البطارية إلى 100% في ${lastDays(n)}. الامتلاء الكامل من حين لآخر يساعد نظام إدارة بطاريات الليثيوم على موازنة الخلايا.`);
   }
 
