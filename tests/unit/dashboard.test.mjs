@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WatchPowerApi } from '../../src/api.js';
+import { WatchPowerApi, sha1 } from '../../src/api.js';
 
 const failure = (desc) => Object.assign(new Error(desc), { desc });
 
@@ -34,6 +34,46 @@ test('unrelated errors and missing history stay visible', async () => {
       assert.equal(desc, 'ERR_SYSTEM_EXCEPTION');
       return { titles: [], rows: [] };
     };
-    await assert.rejects(api.dashboardReading({}, ['2026-12-05']), (e) => e === err);
+    await assert.rejects(api.dashboardReading({}, ['2026-12-05']), (e) => desc === 'ERR_NO_AUTH' ? e === err : /لا توجد عيّنة مؤرّخة/.test(e.message));
   }
+});
+
+test('a concurrent session change cannot mix the signature and transmitted token', async (t) => {
+  const token = 'old+token&1';
+  const api = new WatchPowerApi({ token, secret: 'old-secret', expire: Date.now() + 3600000 });
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const params = new URL(url).searchParams;
+    assert.equal(params.get('token'), token);
+    assert.equal(params.get('sign'), await sha1(params.get('salt') + 'old-secret' + token + '&action=queryPlants'));
+    return { ok: true, json: async () => ({ err: 0 }) };
+  });
+  const pending = api.request('queryPlants');
+  api.token = 'new-token';
+  api.secret = 'new-secret';
+  await pending;
+});
+
+test('dashboard identifies whether live read or history failed after a signature rejection', async () => {
+  const api = new WatchPowerApi();
+  api.lastData = async () => { throw failure('ERR_SIGN'); };
+  api.dayHistory = async () => { throw failure('ERR_SYSTEM_EXCEPTION'); };
+  await assert.rejects(api.dashboardReading({}, ['2026-12-05']), /القراءة المباشرة \(ERR_SIGN\).*سجل القراءات \(ERR_SYSTEM_EXCEPTION\)/);
+});
+
+test('late rejection for an old session retries with the current session', async (t) => {
+  const api = new WatchPowerApi({ token: 'old', secret: 'a', expire: Date.now() + 3600000 });
+  const tokens = [];
+  api.authenticate = async () => assert.fail('current session should be reused');
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const token = new URL(url).searchParams.get('token');
+    tokens.push(token);
+    if (token === 'old') {
+      api.token = 'new';
+      api.secret = 'b';
+      return { ok: true, json: async () => ({ err: 1, desc: 'ERR_SIGN' }) };
+    }
+    return { ok: true, json: async () => ({ err: 0 }) };
+  });
+  await api.request('queryPlants');
+  assert.deepEqual(tokens, ['old', 'new']);
 });
