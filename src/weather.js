@@ -97,12 +97,17 @@ export function sceneStory(m, w, { kwp = null, lowSoc = 30 } = {}) {
   const bat = m.batW ?? 0;
   const soc = m.soc;
   const line = /line|utility|bypass/i.test(m.mode || '');
-  const night = w ? !w.isDay : pv < 20;
+  const night = w?.isDay === false;
   const exp = w ? expectedPv(kwp, w.rad) : null;
-  const w$ = (x) => fmt.w(Math.abs(x));
+  const w$ = (x) => x == null ? '—' : fmt.w(Math.abs(x));
+
+  if (line && m.gridOn) {
+    const title = night ? 'ليل · كهرباء الشبكة تغذّي البيت' : 'كهرباء الشبكة تغذّي البيت';
+    return { level: 'info', title, text: `الحمل ${w$(m.outW)}، وشحن البطارية ${soc ?? '—'}%.` };
+  }
+  if (m.pvW == null) return { level: 'info', title: 'إنتاج الألواح غير معروف', text: 'لم تصل قراءة قدرة الألواح مع هذه العيّنة.' };
 
   if (night) {
-    if (line && m.gridOn) return { level: 'info', title: 'ليل · كهرباء الشبكة تغذّي البيت', text: `الحمل ${w$(m.outW)}، والبطارية ${soc ?? '—'}% محفوظة.` };
     if (bat < -10) return { level: soc != null && soc <= lowSoc ? 'warn' : 'info', title: 'ليل · البيت على البطارية', text: `تسحب ${w$(bat)} والبطارية ${soc ?? '—'}%.${soc != null && soc <= lowSoc ? ' خفّف الأحمال.' : ''}` };
     return { level: 'info', title: 'ليل · لا إنتاج من الألواح', text: `الحمل ${w$(m.outW)}.` };
   }
@@ -112,7 +117,7 @@ export function sceneStory(m, w, { kwp = null, lowSoc = 30 } = {}) {
   const full = soc != null && soc >= 98;
 
   // البطارية ممتلئة: الإنفرتر يأخذ من الألواح بقدر الحمل فقط، فالرقم المنخفض طبيعي
-  if (full && bat <= 30 && (exp == null || pv < exp * 0.6)) {
+  if (full && m.outW != null && pv >= m.outW && m.batW != null && Math.abs(bat) <= 30 && (exp == null || pv < exp * 0.6)) {
     return { level: 'ok', title: 'البطارية ممتلئة', text: `الألواح تغذّي الحمل (${w$(m.outW)}) ويأخذ الإنفرتر منها بقدر الحاجة فقط. وقت مناسب للأحمال الكبيرة.` };
   }
   // طقس سيئ وإنتاج ضعيف: متوقع
@@ -125,7 +130,7 @@ export function sceneStory(m, w, { kwp = null, lowSoc = 30 } = {}) {
   }
   if (bat < -10) return { level: 'info', title: 'الألواح لا تكفي الحمل', text: `الألواح ${w$(pv)} والحمل ${w$(m.outW)}، والبطارية تكمّل الفرق بـ ${w$(bat)}.` };
   if (bat > 10) return { level: 'ok', title: sky ? `${SKY_AR[sky]} · الألواح تشحن البطارية` : 'الألواح تشحن البطارية', text: `إنتاج ${w$(pv)}، يغذّي البيت ${w$(m.outW)} ويشحن البطارية ${w$(bat)}.` };
-  if (line && m.gridOn) return { level: 'info', title: 'كهرباء الشبكة تغذّي البيت', text: `الحمل ${w$(m.outW)}.` };
+  if (pv < 5) return { level: 'info', title: 'لا إنتاج يُذكر من الألواح', text: `الحمل ${w$(m.outW)}.` };
   return { level: 'ok', title: sky ? `${SKY_AR[sky]} · الألواح تغذّي البيت` : 'الألواح تغذّي البيت', text: `إنتاج ${w$(pv)} والحمل ${w$(m.outW)}.` };
 }
 

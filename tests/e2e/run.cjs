@@ -56,6 +56,9 @@ function check(name, cond, info = '') {
 
 async function newPage(browser, { viewport = { width: 390, height: 844 }, scheme = 'light', api, loggedIn = true, prefs, storage = {}, release = relOf(VER), locale } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, colorScheme: scheme, acceptDownloads: true, ...(locale ? { locale } : {}) });
+  // اختبار وجهة زري المتجر والتحديث دون الاعتماد على استجابة الموقع الخارجي.
+  await ctx.route('https://play.google.com/store/apps/details?*', (route) => route.fulfill({ contentType: 'text/html', body: 'App listing' }));
+  await ctx.route('https://github.com/*/*/releases/download/**', (route) => route.fulfill({ contentType: 'text/html', body: 'Release asset' }));
   const page = await ctx.newPage();
   page.errors = [];
   page.calls = [];

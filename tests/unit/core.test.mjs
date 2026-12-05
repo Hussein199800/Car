@@ -494,6 +494,10 @@ test('جملة الحالة تجمع القراءة الحية مع الطقس',
   assert.equal(rain.level, 'info');
   assert.match(rain.title, /ماطر.*متوقع/);
   assert.match(rain.text, /تكمّل الفرق/);
+  const grid = sceneStory({ ...base, mode: 'Line Mode', pvW: 226, outW: 4001, batW: 270, soc: 100 }, w('clear', 800));
+  assert.equal(grid.title, 'كهرباء الشبكة تغذّي البيت');
+  assert.match(grid.text, /4.00/);
+  assert.equal(sceneStory({ ...base, pvW: null }, null).title, 'إنتاج الألواح غير معروف');
   // مشمس والإنتاج أقل بكثير مما تسمح به الشمس والبطارية غير ممتلئة: يستحق الفحص
   const low = sceneStory({ ...base, pvW: 300, batW: -100 }, w('clear', 800), { kwp: 5.5 });
   assert.equal(low.level, 'warn');
