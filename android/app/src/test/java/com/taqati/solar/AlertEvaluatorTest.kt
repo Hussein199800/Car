@@ -23,6 +23,16 @@ class AlertEvaluatorTest {
     )
 
     @Test
+    fun uncertainClockAndMissingCurrentDoNotCreateFalseStates() {
+        val s = AlertEvaluator.snapshot(points("2026-10-28 21:01:00", soc = "110")
+            .filterNot { it.title.contains("Discharge Current") })
+        assertTrue(s.soc == null)
+        assertTrue(s.batW == null)
+        val out = AlertEvaluator.evaluate(s, cfg, JSONObject(), now)
+        assertTrue(out.alerts.isEmpty() && out.faults.isEmpty())
+    }
+
+    @Test
     fun parsesRealDeviceFields() {
         val s = AlertEvaluator.snapshot(points("2026-10-28 19:17:29"))
         assertEquals(fmt.parse("2026-10-28 19:17:29")!!.time, s.tsRaw)

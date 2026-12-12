@@ -11,7 +11,7 @@ import {
   LinearScale, CategoryScale, Filler, Tooltip, Legend,
 } from 'chart.js';
 import { WatchPowerApi, ApiError, errorAr } from './api.js';
-import { normalize, rowsToSamples, fmt, latinDigits, LOC, countAr, DAY, parseTs, setClock12, revalidate, gridPresent } from './model.js';
+import { normalize, rowsToSamples, fmt, latinDigits, LOC, countAr, DAY, parseTs, setClock12, revalidate, FUTURE_TOLERANCE_MS, gridPresent } from './model.js';
 import { trTitle, trValue, trUnit, isEmptyVal, warnAr } from './i18n.js';
 import {
   store, SUMMARY_V, today, addDays, dayKey, shiftToDay, recordSample, localDay, summarize, totals, cachedSummary, cacheSummary, toCsv, shareFile,
@@ -342,9 +342,9 @@ async function logout() {
   state.netError = null;
   ['devices', 'devSn', 'demo'].forEach(store.del);
   const removal = secure.del('session');
-  monitor.configure({ enabled: false }).catch(() => {});
+  const stopped = monitor.configure({ enabled: false });
   // لا يبقى عامل في الخلفية يرسل أوامر بجلسة خرج منها المستخدم
-  control.configure({ mode: 'manual' }).catch(() => {});
+  const manual = control.configure({ mode: 'manual' });
   monitor.widget({ clear: true }).catch(() => {});
   state.widgetTs = null;
   state.ctl = null;
@@ -352,8 +352,9 @@ async function logout() {
   state.rep = { dayDate: today(), weekOff: 0, monthOff: 0 };
   api = new WatchPowerApi();
   $('#view')?.replaceChildren();
-  try { await removal; } catch { toast('تعذّر حذف الجلسة المحفوظة من الهاتف', 'bad'); }
+  const results = await Promise.allSettled([removal, stopped, manual]);
   renderLogin();
+  if (results.some((r) => r.status === 'rejected')) toast('تعذّر تأكيد حذف الجلسة وإيقاف المراقبة، تحقّق من إعدادات التطبيق', 'bad');
 }
 
 // ================= الهيكل والتنقل =================
@@ -509,6 +510,7 @@ function connState() {
   const m = state.model;
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
   if (!m) return state.netError ? { cls: 'off', text: state.netError } : { cls: '', text: 'جارٍ التحميل…' };
+  if (m.age < -FUTURE_TOLERANCE_MS) return { cls: 'warn', text: 'تحقّق من توقيت المحطة' };
   if (state.netError || state.fromCache) return { cls: 'warn', text: m.ts ? `قراءة محفوظة · ${fmt.ago(m.age)}` : 'قراءة محفوظة' };
   if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
   if (m.stale) return { cls: 'off', text: `الإنفرتر غير متصل · آخر قراءة ${fmt.ago(m.age)}` };
@@ -586,6 +588,7 @@ function banner() {
     const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
     return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}</div></div>`;
   }
+  if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
   if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
@@ -795,10 +798,11 @@ async function takeOverFromBackground() {
 }
 
 // ================= التنبيهات والأعطال =================
+let notificationId = Date.now() % 1000000000;
 async function notify(title, body) {
   if (!state.prefs.notify || !Capacitor.isNativePlatform()) return;
   try {
-    await LocalNotifications.schedule({ notifications: [{ id: Math.floor(Date.now() % 2e9), title, body }] });
+    await LocalNotifications.schedule({ notifications: [{ id: ++notificationId, title, body }] });
   } catch { /* تجاهل */ }
 }
 
@@ -824,6 +828,7 @@ function checkAlerts(m) {
   const p = state.prefs;
   // لا نُعلن الانقطاع من أول قراءة في الجلسة: قد يكون فرق توقيت لم يُكتشف بعد
   const first = state.fetchCount <= 1;
+  if (!m.ts || m.age < -FUTURE_TOLERANCE_MS) return;
   if (m.stale && state.flags.offline !== true) {
     if (first) state.flags.offline = 'silent';
     else {
@@ -958,6 +963,7 @@ function eta(m) {
     return { known: true, hours: usable / -m.batW, text: usable === 0 ? 'بلغت حد التفريغ' : 'تكفي لمدة ' + fmt.hours(usable / -m.batW), sub: `حتى ${p.cutoffSoc}% بمعدل السحب الحالي` };
   }
   if (m.batW > 10) {
+    if (m.soc === 100) return { known: true, text: 'البطارية ممتلئة', sub: '' };
     const hrs = (Math.max(0, 100 - m.soc) / 100) * wh / m.batW;
     return { known: true, hours: hrs, text: 'يكتمل الشحن خلال ' + fmt.hours(hrs), sub: `نحو الساعة ${fmt.time(Date.now() + hrs * 36e5)} بمعدل الشحن الحالي` };
   }

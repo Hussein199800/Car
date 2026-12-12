@@ -787,6 +787,7 @@ test('الفجوة وغياب القياس لا يتحولان إلى صفر، �
 });
 
 test('نسبة البطارية غير الصالحة لا تتحول إلى إنذار أو تقدير مدة', () => {
+  assert.equal(normalize(device(1, { 'Battery Discharge Current': '-' })).batW, null);
   for (const v of ['110', '-3']) assert.equal(normalize(device(1, { 'Battery Capacity': v })).soc, null);
   assert.equal(normalize(device(1, { 'Battery Capacity': '0', 'Battery Voltage': '-' })).soc, null);
   assert.equal(normalize(device(1, { 'Battery Capacity': '0' })).soc, 0);

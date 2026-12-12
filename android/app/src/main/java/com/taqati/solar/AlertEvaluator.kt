@@ -118,7 +118,7 @@ object AlertEvaluator {
                 num(find(points, Regex("^pv1 charging power"), Regex("^pv1 .*power"), Regex("^pv charging power"), Regex("^pv input power"))),
                 num(find(points, Regex("^pv2 charging power"), Regex("^pv2 .*power"))),
             ).filterNotNull().takeIf { it.isNotEmpty() }?.sum(),
-            batW = if (batV != null && (chg != null || dis != null)) batV * ((chg ?: 0.0) - (dis ?: 0.0)) else null,
+            batW = if (batV != null && batV > 5 && ((chg != null && dis != null) || (chg ?: 0.0) > 0 || (dis ?: 0.0) > 0)) batV * ((chg ?: 0.0) - (dis ?: 0.0)) else null,
             mode = modeText(modeRaw),
             fault = fault?.takeUnless { it.isBlank() || it.trim().all { c -> c == '-' } || it.trim().all { c -> c == '0' } },
             batTemp = temps.filter { it.first }.maxOfOrNull { it.second },
@@ -131,14 +131,15 @@ object AlertEvaluator {
         val alerts = mutableListOf<Event>()
         val faults = mutableListOf<Event>()
         val ts = s.tsRaw?.plus(cfg.tzOffsetMs)
-        val stale = ts == null || now - ts < -ControlEngine.FUTURE_TOLERANCE_MS || now - ts >= cfg.staleMin * 60_000L
+        if (ts == null || now - ts < -ControlEngine.FUTURE_TOLERANCE_MS) return Outcome(alerts, faults, flags)
+        val stale = now - ts >= cfg.staleMin * 60_000L
         fun was(key: String) = flags.opt(key).let { it == true || it == "silent" }
 
         // في الخلفية لا يوجد «أول قراءة» غامضة: الواجهة سلّمت الحالة الأخيرة قبل الإغلاق
         if (stale && flags.opt("offline") != true) {
             flags.put("offline", true)
             faults += Event("انقطع اتصال الإنفرتر", "لم تصل قراءات جديدة", "offline")
-            if (cfg.alertOffline) alerts += Event("الإنفرتر غير متصل", "لم تصل قراءات جديدة منذ ${minutesAgo(now - (ts ?: now))}. قد يكون الإنفرتر مطفأً أو مفصولاً.", "bad")
+            if (cfg.alertOffline) alerts += Event("الإنفرتر غير متصل", "لم تصل قراءات جديدة منذ ${minutesAgo(now - ts)}. قد يكون الإنفرتر مطفأً أو مفصولاً.", "bad")
         } else if (!stale && was("offline")) {
             if (flags.opt("offline") == true) {
                 faults += Event("عاد اتصال الإنفرتر", "وصلت قراءة جديدة", "online")

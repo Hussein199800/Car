@@ -67,7 +67,7 @@ export function extract(map) {
     gridHz: n(/^grid frequency/, /^ac input frequency/),
     feedW: n(/^solar feed to grid power/),
     batV, chgA, disA,
-    batW: batV !== null && (chgA !== null || disA !== null) ? Math.round(batV * ((chgA || 0) - (disA || 0))) : null,
+    batW: batV > 5 && ((chgA !== null && disA !== null) || chgA > 0 || disA > 0) ? Math.round(batV * ((chgA || 0) - (disA || 0))) : null,
     soc: soc >= 0 && soc <= 100 && (soc !== 0 || batV > 5) ? soc : null,
     outV: n(/^ac output voltage/, /^ac1 output voltage/, /^output voltage/),
     outHz: n(/^ac output frequency/, /^ac1 output frequency/, /^output frequency/),

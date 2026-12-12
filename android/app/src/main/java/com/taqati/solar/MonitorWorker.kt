@@ -104,6 +104,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
             }
         }
 
+        private val nextNotification = java.util.concurrent.atomic.AtomicInteger((System.currentTimeMillis() % 1_000_000_000L).toInt())
         fun notify(ctx: Context, title: String, body: String) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -122,7 +123,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            NotificationManagerCompat.from(ctx).notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), n)
+            NotificationManagerCompat.from(ctx).notify("taqati-monitor", nextNotification.incrementAndGet(), n)
         }
     }
 }

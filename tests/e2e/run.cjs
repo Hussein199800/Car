@@ -195,6 +195,18 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, {
+        prefs: { batteryAh: 200 },
+        storage: { ['last.' + DEVICE.sn]: { points: points(Date.now() - 60000), at: Date.now() } },
+        api: () => ({ err: 1, desc: 'ERR_SYSTEM_EXCEPTION' }),
+      });
+      await page.waitForSelector('.banner.warn details');
+      check('القراءة المحفوظة الحديثة لا تعرض مدة حية عند تعذر التحديث',
+        (await text(page, '.bat-eta')).includes('غير متاح') && !(await page.$('.flow-line')));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });
