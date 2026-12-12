@@ -457,6 +457,7 @@ function openTour() {
 
 // ما الجديد في هذا الإصدار: يظهر مرة واحدة بعد التحديث
 const WHATS_NEW = [
+  'عند فشل التحديث تظهر آخر قراءة محفوظة ووقتها مع زر لتفاصيل الخطأ، وتبقى حالة الاتصال غير مؤكدة.',
   'عند تعذّر تحميل صفحات السجل بخطأ من الخادم، يطلب التطبيق سجل اليوم كاملاً.',
   'تستخدم الرئيسية أحدث عيّنة مؤرّخة من السجل المتاح، وتستفيد التقارير من طريقة القراءة نفسها.',
   'إذا رفض الخادم الطلب الجديد أيضاً، يظهر رمز الخطأ بجانب «سجل اليوم الكامل».',
@@ -505,9 +506,9 @@ function connState() {
   const m = state.model;
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
   if (!m) return state.netError ? { cls: 'off', text: state.netError } : { cls: '', text: 'جارٍ التحميل…' };
+  if (state.netError || state.fromCache) return { cls: 'warn', text: m.ts ? `قراءة محفوظة · ${fmt.ago(m.age)}` : 'قراءة محفوظة' };
   if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
   if (m.stale) return { cls: 'off', text: `الإنفرتر غير متصل · آخر قراءة ${fmt.ago(m.age)}` };
-  if (state.netError) return { cls: 'warn', text: 'لا يوجد اتصال · بيانات محفوظة' };
   return { cls: 'on', text: m.ts ? `آخر قراءة ${fmt.time(m.ts)} · ${fmt.ago(m.age)}` : 'متصل' };
 }
 
@@ -555,6 +556,9 @@ function switchDevice(snv) {
   state.devSn = snv;
   store.set('devSn', snv);
   state.model = null;
+  state.fromCache = false;
+  state.netError = null;
+  state.fails = 0;
   state.fields = null;
   state.plant = undefined;
   state.collector = undefined;
@@ -573,13 +577,16 @@ function switchDevice(snv) {
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
+  if (m && (state.netError || state.fromCache)) {
+    const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
+    const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
+    const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
+    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}</div></div>`;
+  }
   if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
     return `<div class="banner off">${icons.offline}<span><b>الإنفرتر غير متصل بالخادم</b>آخر قراءة وصلت ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}). القيم المعروضة قديمة وقد يكون الإنفرتر مطفأً أو مفصولاً.</span></div>`;
-  }
-  if (state.netError && m) {
-    return `<div class="banner warn">${icons.offline}<span><b>تعذّر الاتصال بالخادم</b>تُعرض آخر بيانات محفوظة على الهاتف (جُلبت ${esc(fmt.ago(Date.now() - state.fetchedAt))}).</span></div>`;
   }
   if (m && !m.ts) return `<div class="banner warn">${icons.info}<span>الجهاز لا يرسل وقت القراءة، لذا لا يمكن التأكد من أن البيانات حيّة.</span></div>`;
   return '';
@@ -718,12 +725,13 @@ async function refresh(manual = false) {
     if (sn() !== d.sn) { state.switched = true; return; }
     state.fails++;
     state.netError = err.message;
+    state.fromCache = !!state.model;
     // القراءة تفقد صلاحيتها مع الوقت حتى لو فشل الاتصال، لكن لا ننبّه «الإنفرتر غير متصل»:
     // الذي انقطع قد يكون إنترنت الهاتف لا الإنفرتر. التنبيه يأتي من أول اتصال ناجح بلا قراءة جديدة
     state.model = revalidate(state.model, state.prefs.staleMin);
     if (state.model) pushWidget(state.model);
-    if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر الاتصال بالخادم', err.message);
-    if (manual) toast(err.message, 'bad');
+    if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر تحديث القراءات', err.message);
+    if (manual && !state.model) toast(err.message, 'bad');
   } finally {
     state.loading = false;
     if (state.switched) {
@@ -968,7 +976,7 @@ function eta(m) {
 
 // سطر الحالة: الاتصال · الوضع · ما تفعله البطارية · متى تكتمل أو إلى متى تكفي (بساعة فعلية)
 function statusBar(m, modeText, modeCls, e, live) {
-  const parts = [`<span class="sb-conn"><i></i>${m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
+  const parts = [`<span class="sb-conn"><i></i>${state.fromCache ? 'قراءة محفوظة' : m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
   if (live) parts.push(`<span>${esc(modeText)}</span>`);
   if (live && m.batW > 10) parts.push(`<span class="sb-chg">تشحن <bdi>${fmt.wShort(m.batW)}</bdi></span>`);
   else if (live && m.batW < -10) parts.push(`<span class="sb-dis">تُفرّغ <bdi>${fmt.wShort(-m.batW)}</bdi></span>`);
@@ -1015,9 +1023,9 @@ function viewHome() {
 
   const isBat = /battery/i.test(m.mode || '') || (m.batW ?? 0) < -10;
   const isLine = /line|bypass/i.test(m.mode || '');
-  const live = !m.stale;
+  const live = !m.stale && !state.fromCache;
   const modeText = m.stale ? 'غير متصل' : m.mode ? trValue(m.mode) : isLine ? 'وضع كهرباء الشبكة' : isBat ? 'وضع البطارية' : '—';
-  const modeCls = m.stale ? 'm-off' : /fault/i.test(m.mode || '') ? 'm-fault' : isBat ? 'm-bat' : isLine ? 'm-line' : '';
+  const modeCls = state.fromCache || m.historical ? 'm-saved' : !live ? 'm-off' : /fault/i.test(m.mode || '') ? 'm-fault' : isBat ? 'm-bat' : isLine ? 'm-line' : '';
   const soc = Math.max(0, Math.min(100, m.soc ?? 0));
   const C = 2 * Math.PI * 52;
   const e = eta(m);
@@ -1061,7 +1069,7 @@ function viewHome() {
     ].map((c) => (live ? c : { ...c, sub: 'آخر قيمة مسجّلة' })),
     // البطارية ظاهرة في المخطط والحلقة، فمكانها هنا للإنفرتر نفسه
     { page: 'device', title: 'الإنفرتر', icon: icons.inverter, color: m.stale ? 'c-slate' : m.fault ? 'c-pink' : 'c-green',
-      value: m.historical && m.stale ? 'الحالة غير مؤكدة' : m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
+      value: state.fromCache || (m.historical && m.stale) ? 'الحالة غير مؤكدة' : m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
   ], live ? '' : 'stale')}
   </div></div>`;
 }
@@ -1132,7 +1140,7 @@ function scene(m, live, isLine) {
   const sky = currentSky(m);
   const pv = live && (m.pvW ?? 0) > 5;
   const w = state.weather && Date.now() - state.weather.at < 2 * 36e5 ? state.weather : null;
-  const story = sceneStory(m, w, { kwp: pvKwp(), lowSoc: state.prefs.lowSoc });
+  const story = state.fromCache ? null : sceneStory(m, w, { kwp: pvKwp(), lowSoc: state.prefs.lowSoc });
   const loc = weatherLoc();
   const parts = sceneParts(m, live, isLine);
   const full = (m.soc ?? 0) >= 98;
@@ -2367,7 +2375,7 @@ function pageDevice(m) {
   const section = (title, body, open = false) => `<details class="card fold" ${open ? 'open' : ''}><summary><h2>${esc(title)}</h2>${icons.chevL}</summary>${body}</details>`;
   return `
   ${section('الحالة التشغيلية', kv([
-    ['الاتصال', m.historical ? '<span class="tag">قراءة من السجل</span>' : m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
+    ['الاتصال', state.fromCache ? '<span class="tag">قراءة محفوظة</span>' : m.historical ? '<span class="tag">قراءة من السجل</span>' : m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
     ['آخر قراءة', val(m.ts ? fmt.dateTime(m.ts) : null)],
     ['وضع التشغيل', val(m.mode ? trValue(m.mode) : null)],
     ['حالة الحمل', val(m.loadStatus ? trValue(m.loadStatus) : null)],
@@ -3227,7 +3235,7 @@ function viewMore() {
   if (state.page && pages[state.page]) return pages[state.page]();
   const themeName = { auto: 'تلقائي', dark: 'ليلي', light: 'نهاري' }[state.prefs.theme];
   const m = state.model;
-  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : m.historical ? ['warn', 'قراءة من السجل'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
+  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : state.fromCache ? ['warn', 'قراءة محفوظة'] : m.historical ? ['warn', 'قراءة من السجل'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
   const temp = m && !m.stale && m.invTemp != null ? ` · <bdi>${Math.round(m.invTemp)}°</bdi>` : '';
   const group = (title, items) => `<h3 class="sec-h">${title}</h3>${listCards(items.filter(Boolean))}`;
   return `

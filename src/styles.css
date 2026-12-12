@@ -190,6 +190,8 @@ bdi { unicode-bidi: isolate; }
 .banner.off { background: #ef444418; border-color: #ef444455; color: var(--bad); }
 .banner.warn { background: #f59e0b18; border-color: #f59e0b55; color: var(--warn); }
 .banner.demo { background: #8b5cf618; border-color: #8b5cf655; color: var(--grid); }
+.banner.saved-reading > div { color: var(--txt); overflow-wrap: anywhere; }
+.banner.saved-reading summary { cursor: pointer; font-weight: 700; }
 .banner span { color: var(--txt); }
 .banner b { color: inherit; }
 .banner.off b { color: var(--bad); } .banner.warn b { color: var(--warn); }
@@ -980,6 +982,8 @@ html.tablet:not(.wide) #view { max-width: 620px; margin-inline: auto; }
 .status-bar .sb-sep { color: var(--mute); font-weight: 400; }
 .status-bar .sb-conn { display: inline-flex; align-items: center; gap: 6px; color: var(--ok); font-weight: 800; }
 .status-bar .sb-conn i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 25%, transparent); }
+.status-bar.m-saved .sb-conn { color: var(--txt); }
+.status-bar.m-saved .sb-conn i { background: var(--warn); }
 .status-bar.m-off .sb-conn, .status-bar.m-fault .sb-conn { color: var(--bad); }
 .status-bar .sb-chg { color: var(--k-chg); } .status-bar .sb-dis { color: var(--k-dis); }
 

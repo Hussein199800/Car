@@ -175,6 +175,26 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      let recovered = false;
+      const page = await newPage(browser, {
+        storage: { ['last.' + DEVICE.sn]: { points: points(Date.now() - 389 * 60000), at: Date.now() - 389 * 60000 } },
+        api: (action) => {
+          if (recovered) return lastData(2)(action);
+          if (action.startsWith('queryDevice')) return { err: 1, desc: 'ERR_SYSTEM_EXCEPTION' };
+        },
+      });
+      await page.waitForSelector('.banner.warn details');
+      check('عند فشل قراءة الخادم لا تُعرض العينة المحفوظة كدليل على انقطاع الإنفرتر',
+        (await text(page, '.dev-sub')).includes('محفوظة') && !(await text(page, '#view')).includes('غير متصل') &&
+        !(await page.$('.flow-line')) && (await text(page, '.banner.warn details')).includes('سجل اليوم الكامل'));
+      recovered = true;
+      await page.click('#refreshBtn');
+      await page.waitForSelector('.dev .dot.on');
+      check('بعد نجاح التحديث يعود المشهد الحي وتختفي رسالة الفشل', !(await page.$('.banner.warn details')) && !!(await page.$('.flow-line')));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });
