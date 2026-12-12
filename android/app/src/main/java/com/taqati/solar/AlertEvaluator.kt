@@ -22,6 +22,7 @@ data class Snapshot(
     val batTemp: Double? = null,
     val invTemp: Double? = null,
     val pvW: Double? = null,
+    val grouped: Boolean = false,
 )
 
 // لا نثق بإزاحة استنتجتها نسخة قديمة من عمر القراءة.
@@ -152,7 +153,7 @@ object AlertEvaluator {
         val fault = s.fault ?: s.mode?.takeIf { it.contains("fault", ignoreCase = true) }
         // optString تعيد النص "null" لقيمة JSON الفارغة، فنفحص isNull أولاً
         val prevFault = if (flags.isNull("faultCode")) null else flags.optString("faultCode").ifEmpty { null }
-        if (fault != prevFault) {
+        if (!s.grouped && fault != prevFault) {
             if (fault != null) {
                 faults += Event("عطل في الإنفرتر", "الرمز/الحالة: $fault", "fault")
                 alerts += Event("عطل في الإنفرتر", "أبلغ الجهاز عن عطل: $fault", "bad")

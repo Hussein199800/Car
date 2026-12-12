@@ -33,6 +33,10 @@ export async function readDashboard(api, dev, dates, options = {}) {
       ? { points: await client.groupedData(device), historical: false }
       : method === 'english' ? { points: await client.lastData(device, 'en'), historical: false }
       : await client.dashboardReading(device, dates);
+    if (method === 'grouped' && !options.clock && active()) {
+      const sn = result.points.find(p => p.title === 'SN')?.val;
+      if (!sn || same(sn, dev.sn)) options.onGrouped?.(result.points);
+    }
     if (method === 'grouped' && options.clock) {
       result.points = adjustGrouped(result.points, options.clock, options.offset, options.staleMin);
     }
@@ -43,7 +47,7 @@ export async function readDashboard(api, dev, dates, options = {}) {
   let groupedTried = false;
   // بعد استئناف التطبيق قد يتغير العميل. جرّب المسار المؤكد أولاً دون تأخير تسجيل دخول بديل.
   if (!state.route && options.clock && api.profile === 'dess' && dev.sn && dev.pn && dev.devcode != null &&
-      Date.now() < options.clock.until && !state.probed) {
+      options.clock.confirmed && !state.probed) {
     state.probed = true;
     state.route = { client: api, device: dev, method: 'grouped', until: Date.now() + cooldown };
   }

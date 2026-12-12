@@ -140,13 +140,27 @@ class WatchPowerClient(
         }
     }
 
+    fun monitorSnapshot(dev: Device, cfg: MonitorConfig, clock: JSONObject?): Snapshot? {
+        try {
+            val points = monitorData(dev)
+            return if (points.isEmpty()) null else AlertEvaluator.snapshot(points)
+        } catch (e: ApiException) {
+            if (clock == null || session.profile != "dess" || e.message?.startsWith("ERR_SYSTEM_EXCEPTION") != true) throw e
+            val data = request("querySPDeviceLastData", contextualParams(dev, "en_US")).optJSONObject("dat") ?: throw e
+            return GroupedReading.parse(data, dev.sn, clock, cfg, now())
+        }
+    }
+
+    private fun contextualParams(dev: Device, language: String) =
+        linkedMapOf("i18n" to language) + devParams(dev) + linkedMapOf(
+            "source" to profile.source, "_app_client_" to "android",
+            "_app_id_" to BuildConfig.APPLICATION_ID, "_app_version_" to BuildConfig.VERSION_NAME,
+        )
+
     fun lastData(dev: Device, language: String = "en_US", context: Boolean = false): List<Point> {
         val res = request(
             "queryDeviceLastData",
-            if (context) linkedMapOf("i18n" to language) + devParams(dev) + linkedMapOf(
-                "source" to profile.source, "_app_client_" to "android",
-                "_app_id_" to BuildConfig.APPLICATION_ID, "_app_version_" to BuildConfig.VERSION_NAME,
-            ) else devParams(dev) + ("i18n" to language),
+            if (context) contextualParams(dev, language) else devParams(dev) + ("i18n" to language),
         )
         val arr = res.optJSONArray("dat") ?: res.optJSONObject("dat")?.optJSONArray("data") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->

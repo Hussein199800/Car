@@ -350,11 +350,11 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       check('تعبئة فرق الساعة دون تطبيق تلقائي', await page.inputValue('.read-check input') === stamp(official));
       await page.click('.read-check details button:not(.ghost)');
       await page.waitForSelector('.dev .dot.on',{timeout:8000});
-      check('فرق خمس ساعات مؤكد من السجل، مع تمييز التصحيح المؤقت', (await text(page,'.banner')).includes('مصحّح') &&
-        (await text(page,'.ring-txt')).includes('44%') && !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('last.'))));
+      check('فرق خمس ساعات مؤكد من السجل مع تسجيل عيّنة محلية', (await text(page,'.banner')).includes('مصحّح') &&
+        (await text(page,'.ring-txt')).includes('44%') && await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('taqati.rec.'))));
       await page.reload();
       await page.waitForSelector('.dev .dot.on',{timeout:8000});
-      check('استعادة التصحيح بعد إعادة إنشاء العميل دون تخزين العينة', (await text(page,'.banner')).includes('مصحّح'));
+      check('استعادة التصحيح بعد إعادة إنشاء العميل', (await text(page,'.banner')).includes('مصحّح'));
       official += 240000;
       await page.click('#refreshBtn');
       await page.waitForFunction(t=>window.__state.model?.ts===t, official);
@@ -363,6 +363,27 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.click('.read-check button:has-text("إلغاء تصحيح الوقت")');
       await page.waitForSelector('#retryBtn');
       check('إلغاء التصحيح يزيل فرق الساعة', !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('groupClock.'))));
+      await page.context().close();
+    }
+
+    {
+      let official = Date.now()-90000;
+      let direct = false;
+      const page = await newPage(browser, {api:a => a === 'querySPDeviceLastData'
+        ? {err:0,dat:{sn:DEVICE.sn,gts:official-18000000,pars:{bt_:[
+          {id:'bt_grid_voltage',val:'212'}, {id:'bt_load_active_power_sole',val:'1509'},
+          {id:'bt_input_power',val:'0'}, {id:'bt_battery_capacity',val:'99'},{id:'bt_battery_voltage',val:'53.1'}]}}}
+        : direct && a === 'queryDeviceLastData' ? {err:0,dat:points(official,{SN:DEVICE.sn,'Battery Capacity':'99','Grid Voltage':'212','AC Output Active Power':'1509','Battery Voltage':'53.1'})}
+        : {err:3,desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.waitForSelector('#confirmGrouped');
+      check('المعاينة غير المؤكدة لا تسجل عيّنات', !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('taqati.rec.'))));
+      direct = true;
+      await page.click('#refreshBtn');
+      await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.includes('groupClock.')),null,{timeout:5000});
+      direct = false;
+      await page.reload();
+      await page.waitForSelector('.dev .dot.on');
+      check('المطابقة الآلية تستعيد القراءات بعد تجدد عطل الخادم', await page.evaluate(()=>window.__state.model.adjusted));
       await page.context().close();
     }
 

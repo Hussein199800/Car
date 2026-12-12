@@ -1,6 +1,6 @@
 import { checkReads } from './read-check.js';
 import './styles.css';
-import { matchClock } from './reading-format.js';
+import { matchClock, pairedClock } from './reading-format.js';
 import { readDashboard, readHistory, resetRoute } from './read-recovery.js';
 import './theme.css';
 import { timePoints, replayAt } from './timeline.js';
@@ -50,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.10';
+const VERSION = '4.0.11';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -589,9 +589,17 @@ const clockKey = dev => 'groupClock.' + dev.sn;
 function deviceClock(dev) {
   const c = store.get(clockKey(dev), null);
   if (!c) return null;
-  if (api.profile === 'dess' && c.until > Date.now() && c.until <= Date.now() + 43200000 &&
+  if (api.profile === 'dess' && (c.confirmed === true || c.until > Date.now()) &&
       Number.isFinite(c.start) && Number.isInteger(c.delta) && c.delta && !(c.delta % 900000) &&
-      Math.abs(c.delta) <= 50400000 && c.offset === tzOffset(dev.sn)) return c;
+      Math.abs(c.delta) <= 50400000 && c.offset === tzOffset(dev.sn)) {
+    if (!c.confirmed) {
+      // ترقية التصحيح السابق الذي أكده المستخدم ولم تنتهِ مدّته.
+      c.confirmed = true;
+      delete c.until;
+      store.set(clockKey(dev), c);
+    }
+    return c;
+  }
   store.del(clockKey(dev));
   return null;
 }
@@ -618,7 +626,7 @@ async function showReadCheck() {
   try {
     let sample;
     await checkReads(client, dev, [date, addDays(date, -1)], {
-      offset, staleMin: state.prefs.staleMin, onSample: m => { sample = m; },
+      offset, clock: deviceClock(dev), staleMin: state.prefs.staleMin, onSample: m => { sample = m; },
     }, report, active);
     const calibrated = active() && deviceClock(dev);
     if (active() && (sample || calibrated)) {
@@ -628,7 +636,7 @@ async function showReadCheck() {
         : `<details><summary>مطابقة الوقت مع WatchPower</summary>
           <p>افتح أحدث سجل History لنفس الجهاز. إذا تطابقت القيم أعلاه، اكتب تاريخ ووقت Timestamp كما يظهر في السجل بالثواني، بصيغة 24 ساعة. لا تدخل ساعة الهاتف.</p>
           <input aria-label="وقت سجل WatchPower" dir="ltr" placeholder="YYYY-MM-DD HH:MM:SS" maxlength="19" autocomplete="off">
-          <p>التصحيح لهذا الجهاز حتى 12 ساعة للعرض فقط. لا يدخل في التقارير أو التنبيهات.</p>
+          <p>يُحفظ التصحيح لهذا الجهاز ويُستخدم للقراءات الجديدة والتقارير المحلية والتنبيهات.</p>
           <button class="btn wide">القيم متطابقة، طبّق التصحيح</button><p role="status"></p></details>`;
       el.querySelector('.sheet > button').before(panel);
       const input = panel.querySelector('input');
@@ -651,9 +659,10 @@ async function showReadCheck() {
           panel.querySelector('[role=status]').textContent = 'لم تتطابق الثواني أو فرق التوقيت أو أن السجل قديم. أعد الفحص وقارن أحدث سجل.';
           return;
         }
-        if (clock) store.set(clockKey(dev), clock);
-        else store.del(clockKey(dev));
+        if (clock && !store.set(clockKey(dev), clock)) { toast('تعذّر حفظ التوقيت على الهاتف', 'bad'); return; }
+        if (!clock) store.del(clockKey(dev));
         resetRoute(api);
+        syncMonitor();
         if (state.model?.adjusted) { state.model = null; loadCache(); }
         close();
         if (state.loading) state.switched = true;
@@ -665,6 +674,18 @@ async function showReadCheck() {
   } finally { checkingReads = false; }
 }
 
+function clockPreview() {
+  const preview = state.clockPreview;
+  if (!preview || device() !== preview.dev || !state.netError || deviceClock(preview.dev)) return '';
+  const m = preview.sample;
+  const proposed = fmt.iso(m.ts + 18000000 - tzOffset());
+  if (!matchClock(m, proposed, tzOffset(), state.prefs.staleMin)) return '';
+  return `<div class="banner warn"><div><b>قياسات بتوقيت غير مؤكّد</b>
+    <p>البطارية ${m.soc}% · الحمل ${m.outW} واط · الشبكة ${m.gridV} فولت · الألواح ${m.pvW} واط · البطارية ${m.batV} فولت</p>
+    <p>وقت الخادم <bdi>${fmt.iso(m.ts)}</bdi><br>مع إضافة خمس ساعات <bdi>${proposed}</bdi></p>
+    <button class="btn wide" id="confirmGrouped">أؤكد تطابق الوقت والقيم مع WatchPower</button></div></div>`;
+}
+
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
@@ -672,12 +693,12 @@ function banner() {
     const expired = revalidate(m, state.prefs.staleMin).stale;
     return `<div class="banner warn"><div><b>تعذّر تحديث القياسات المجمّعة</b> · آخر قراءة بتوقيت مصحّح ${esc(fmt.dateTime(m.ts))} · ${expired ? 'انتهت صلاحيتها' : 'تعذّر تأكيد الاتصال الآن'}<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>${checkButton}</div></div>`;
   }
-  if (m?.adjusted) return `<div class="banner warn"><div><b>قياسات مجمّعة بتوقيت مصحّح مؤقتًا</b> ${esc(fmt.dateTime(m.ts))} · ${m.stale ? 'قراءة قديمة، الحالة غير مؤكدة' : 'للعرض فقط دون التقارير والتنبيهات'}${checkButton}</div></div>`;
+  if (m?.adjusted) return `<div class="banner warn"><div><b>قياسات مجمّعة بتوقيت مصحّح</b> ${esc(fmt.dateTime(m.ts))} · ${m.stale ? 'قراءة قديمة، الحالة غير مؤكدة' : 'بعض الحقول غير متاحة'}${checkButton}</div></div>`;
   if (m && (state.netError || state.fromCache)) {
     const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
     const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
     const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
-    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}${state.netError ? checkButton : ''}</div></div>`;
+    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}${clockPreview()}${state.netError ? checkButton : ''}</div></div>`;
   }
   if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
   if (m?.readSource && !m.stale) return `<div class="banner warn">${icons.info}<span>القراءة ${m.historical ? 'من السجل' : 'المباشرة'} عبر ${esc(m.readSource)} · ${esc(fmt.time(m.ts))}. مسار القراءة البديل يخص التطبيق المفتوح فقط.${m.grouped ? ' بعض الحقول غير متاحة.' + checkButton : ''}</span></div>`;
@@ -762,10 +783,26 @@ function loadCache() {
 
 // أداة الشاشة الرئيسية: تُحدَّث مع كل قراءة جديدة (والفحص في الخلفية يحدّثها والتطبيق مغلق)
 function pushWidget(m) {
-  if (state.demo || !m || m.adjusted || `${m.ts}:${m.stale}` === state.widgetTs) return;
+  if (state.demo || !m || `${m.ts}:${m.stale}` === state.widgetTs) return;
   state.widgetTs = `${m.ts}:${m.stale}`;
   // وقت مجهول يبقى 0 (لا «الآن»): الأداة تكتب «وقت القراءة غير معروف» وتعدّ القراءة غير حية
   monitor.widget({ soc: m.soc, batW: m.batW, loadW: m.outW, pvW: m.pvW, stale: !!m.stale || !m.ts, at: m.ts || 0 }).catch(() => {});
+}
+
+// نقارن المسارين عند تعافي القراءة المباشرة، دون تعطيل عرضها أو تعديل توقيت المحطة.
+const pendingPair = new WeakMap();
+async function verifyClock(client, dev, reference) {
+  const offset = tzOffset(dev.sn);
+  try {
+    const points = await client.groupedData(dev);
+    if (client !== api || device() !== dev || offset !== tzOffset() || deviceClock(dev)) return;
+    const serial = points.find(p => p.title === 'SN')?.val;
+    if (serial && serial.trim() !== dev.sn.trim()) return;
+    const grouped = normalize(points, state.prefs.staleMin, offset);
+    grouped.epoch = points.find(p => p.title === 'Timestamp')?.epoch;
+    const clock = pairedClock(reference, grouped, offset, state.prefs.staleMin);
+    if (clock && store.set(clockKey(dev), clock)) syncMonitor();
+  } catch { /* فحص اختياري لا يلغي القراءة المباشرة */ }
 }
 
 async function refresh(manual = false) {
@@ -776,9 +813,17 @@ async function refresh(manual = false) {
   renderHeader();
   try {
     const serverDay = dayKey(Date.now() - tzOffset());
+    state.clockPreview = null;
     const { points, historical, readSource, grouped } = state.demo
       ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
       : await readDashboard(client, d, [serverDay, addDays(serverDay, -1)], {
+        onGrouped: points => {
+          const m = normalize(points, state.prefs.staleMin, tzOffset());
+          m.epoch = points.find(p => p.title === 'Timestamp')?.epoch;
+          if (m.epoch && m.stale && [m.soc,m.outW,m.pvW,m.gridV,m.batV].every(Number.isFinite)) {
+            state.clockPreview = { dev:d, sample:m };
+          }
+        },
         clock: deviceClock(d), offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
       });
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
@@ -790,7 +835,12 @@ async function refresh(manual = false) {
     model.readSource = readSource;
     model.grouped = !!grouped;
     model.adjusted = !!grouped && points.some(p => p.adjusted);
-    if (!state.demo && !model.adjusted && !model.stale) store.del(clockKey(d));
+    state.clockPreview = null;
+    if (model.grouped && !model.adjusted && !model.stale && points.some(p => p.epoch) && deviceClock(d)?.epoch) {
+      // تحسن القراءة العادية لا يعني تغيّر ساعة المسار المجمّع نفسه.
+      store.del(clockKey(d));
+      syncMonitor();
+    }
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -804,21 +854,26 @@ async function refresh(manual = false) {
         state.session = api.session;
         secure.set('session', state.session).catch(() => {});
       }
-      if (!model.adjusted) recordSample(d.sn, state.model);
+      recordSample(d.sn, state.model);
+      if (!grouped && !historical && !readSource && !model.stale && pendingPair.get(client) === d.sn && !deviceClock(d)) {
+        pendingPair.delete(client);
+        void verifyClock(client, d, model);
+      }
     }
-    if (!model.adjusted && (!historical || !model.stale)) checkAlerts(state.model);
-    if (!model.adjusted) pushWidget(state.model);
+    if (!historical || !model.stale) checkAlerts(state.model);
+    pushWidget(state.model);
     if (manual && historical) toast('تم جلب آخر قراءة متاحة من السجل');
     else if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
   } catch (err) {
     if (client !== api || sn() !== d.sn) { state.switched = true; return; }
+    if (client.profile === 'dess' && err.message?.includes('ERR_SYSTEM_EXCEPTION')) pendingPair.set(client, d.sn);
     state.fails++;
     state.netError = err.message;
     state.fromCache = !!state.model;
     // القراءة تفقد صلاحيتها مع الوقت حتى لو فشل الاتصال، لكن لا ننبّه «الإنفرتر غير متصل»:
     // الذي انقطع قد يكون إنترنت الهاتف لا الإنفرتر. التنبيه يأتي من أول اتصال ناجح بلا قراءة جديدة
     state.model = currentReading();
-    if (state.model && !state.model.adjusted) pushWidget(state.model);
+    if (state.model) pushWidget(state.model);
     if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر تحديث القراءات', err.message);
     if (manual && !state.model) toast('تعذّر التحديث، راجع تفاصيل الخطأ', 'bad');
   } finally {
@@ -874,6 +929,7 @@ function monitorConfig() {
   return {
     enabled: !!(p.bgMonitor && state.session && d && !state.demo),
     sn: d?.sn || '', device: d ? { pn: d.pn, sn: d.sn, devcode: String(d.devcode), devaddr: String(d.devaddr ?? 1) } : null,
+    groupedClock: d && !state.demo ? deviceClock(d) : null,
     staleMin: p.staleMin, stationUtcMin: stationUtc(), lowSoc: p.lowSoc, overloadPct: p.overloadPct,
     alertGrid: p.alertGrid, alertOffline: p.alertOffline, alertFull: p.alertFull, notify: p.notify,
     alertTemp: p.alertTemp, tempBat: p.tempBat, tempInv: p.tempInv,
@@ -1120,7 +1176,7 @@ function viewHome() {
   const m = state.model;
   if (!m) {
     return state.netError
-      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>ستتكرر المحاولة تلقائياً أثناء فتح التطبيق. حالة الإنفرتر غير مؤكدة.</p><details class="read-errors"><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details><button class="btn primary" id="retryBtn">إعادة المحاولة</button>${checkButton}</div>`
+      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>ستتكرر المحاولة تلقائياً أثناء فتح التطبيق. حالة الإنفرتر غير مؤكدة.</p>${clockPreview()}<details class="read-errors"><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details><button class="btn primary" id="retryBtn">إعادة المحاولة</button>${checkButton}</div>`
       : '<div class="empty"><div class="spinner"></div>جارٍ جلب بيانات الإنفرتر…</div>';
   }
   const pages = { load: pageLoad, battery: pageBattery, solar: pageSolar, grid: pageGrid, device: pageDevice };
@@ -1304,6 +1360,18 @@ function urgentTip(m) {
   return t ? `<button class="banner warn tip-banner" data-goto="reports:advisor">${icons.bulb}<span><b>${esc(t.title)}</b>${esc(t.body)}</span></button>` : '';
 }
 AFTER.home = () => {
+  const confirmGrouped = $('#confirmGrouped');
+  const preview = state.clockPreview;
+  if (confirmGrouped && preview) confirmGrouped.onclick = () => {
+    if (preview !== state.clockPreview || preview.dev !== device() || state.loading) return;
+    const offset = tzOffset();
+    const clock = matchClock(preview.sample, fmt.iso(preview.sample.ts + 18000000 - offset), offset, state.prefs.staleMin);
+    if (!clock) { refresh(true); return; }
+    if (!store.set(clockKey(preview.dev), clock)) { toast('تعذّر حفظ التوقيت على الهاتف', 'bad'); return; }
+    resetRoute(api);
+    syncMonitor();
+    refresh(true);
+  };
   const check = $('#checkReads');
   if (check) check.onclick = showReadCheck;
   bindGoto();
@@ -3435,6 +3503,7 @@ AFTER.settings = () => {
       zone.value = String(stationUtc());
       return;
     }
+    if (next !== stationUtc() && device()) store.del(clockKey(device()));
     store.set('stationUtc.' + sn(), next);
     state.model = null;
     state.rep = { dayDate: today(), weekOff: 0, monthOff: 0 };

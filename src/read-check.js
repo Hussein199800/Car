@@ -1,3 +1,4 @@
+import { adjustGrouped } from './reading-format.js';
 import { fmt, normalize, rowsToSamples } from './model.js';
 
 // لا نسجّل عنوان الطلب أو نصّ الرد أو نعتمد على نتائج الذاكرة المحلية.
@@ -21,8 +22,13 @@ export async function checkReads(api, dev, dates, options, report, active) {
     const count = [m.soc, m.gridV, m.pvW, m.outW, m.batV].filter(Number.isFinite).length;
     if (grouped && m.ts) {
       const epoch = points.find(p => p.title === 'Timestamp')?.epoch;
-      if (count >= 3 && m.stale) options.onSample?.({ ...m, epoch });
-      return fmt.iso(m.ts) + (epoch ? ' · وقت رقمي' : ' · وقت المحطة') + (m.stale ? ' · خارج المدة' : '') +
+      const adjusted = adjustGrouped(points, options.clock, options.offset, options.staleMin);
+      const display = adjusted === points ? m : normalize(adjusted, options.staleMin, options.offset);
+      if (count >= 3 && display.stale) options.onSample?.({ ...m, epoch });
+      const correction = adjusted !== points ? ' · بعد التصحيح ' + fmt.iso(display.ts)
+        : options.clock && m.stale ? ' · لم ينطبق التصحيح المحفوظ' : '';
+      return 'وقت الخادم ' + fmt.iso(m.ts) + (epoch ? ' · وقت رقمي' : ' · وقت المحطة') + correction +
+        (display.stale ? ' · خارج المدة' : ' · ضمن المدة') +
         ' · ' + count + '/5 قياسات · البطارية ' + (m.soc ?? '—') + '% · الحمل ' + (m.outW ?? '—') +
         ' واط · الشبكة ' + (m.gridV ?? '—') + ' فولت · الألواح ' + (m.pvW ?? '—') + ' واط · البطارية ' + (m.batV ?? '—') + ' فولت';
     }

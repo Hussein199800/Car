@@ -53,11 +53,11 @@ export function matchClock(m, official, offset, staleMin, now = Date.now()) {
   if (Math.abs(difference - delta) > 5000) return null;
   const age = now - (m.ts + delta);
   if (age < 0 || age >= staleMin * 60000 || !delta || Math.abs(delta) > 14 * 3600000) return null;
-  return { delta, offset, epoch: !!m.epoch, start: m.ts, until: now + 12 * 3600000 };
+  return { delta, offset, epoch: !!m.epoch, start: m.ts, confirmed: true };
 }
 
 export function adjustGrouped(points, clock, offset, staleMin) {
-  if (!clock || clock.offset !== offset || Date.now() >= clock.until) return points;
+  if (!clock || clock.offset !== offset || !clock.confirmed) return points;
   const p = points.find(p => p.title === 'Timestamp');
   if (!p || !!p.epoch !== clock.epoch) return points;
   const raw = p.epoch || (parseTs(p.val) + offset);
@@ -65,4 +65,13 @@ export function adjustGrouped(points, clock, offset, staleMin) {
   const epoch = raw + clock.delta;
   if (validity(epoch, staleMin).stale) return points;
   return points.map(x => x === p ? { ...p, epoch, val: fmt.iso(epoch), adjusted: true } : x);
+}
+
+// لا نُعاير استناداً إلى عمر القراءة وحده. يجب تطابق خمس قيم والوقت حتى الثانية.
+export function pairedClock(reference, grouped, offset, staleMin) {
+  if (reference.stale || !grouped.epoch || !grouped.stale || !reference.ts) return null;
+  const keys = ['soc', 'outW', 'gridV', 'pvW', 'batV'];
+  if (!keys.every(k => Number.isFinite(reference[k]) && reference[k] === grouped[k])) return null;
+  if (Math.floor(reference.ts / 1000) % 900 !== Math.floor(grouped.ts / 1000) % 900) return null;
+  return matchClock(grouped, fmt.iso(reference.ts - offset), offset, staleMin);
 }

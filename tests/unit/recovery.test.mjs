@@ -217,3 +217,35 @@ test('confirmed grouped route survives a new client, a failed poll and midnight 
   now += 900000;
   await assert.rejects(read());
 });
+
+test('diagnostic and dashboard use the same confirmed time and expiry', async t => {
+  const { checkReads } = await import('../../src/read-check.js');
+  const { groupedPoints, matchClock } = await import('../../src/reading-format.js');
+  const { normalize } = await import('../../src/model.js');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const epoch = now - 18240000;
+  const points = groupedPoints({ gts:epoch, pars:{bt_:[{id:'bt_grid_voltage',val:'213'}]} });
+  const api = primary();
+  api.groupedData = async () => points;
+  const official = fmt.iso(epoch+18000000);
+  const clock = matchClock({...normalize(points),epoch},official,0,15);
+  const lines = [];
+  const run = () => checkReads(api,dev,[],{offset:0,staleMin:15,clock},(_,v)=>lines.push(v),()=>true);
+  await run();
+  assert.ok(lines.at(-1).includes(official));
+  assert.doesNotMatch(lines.at(-1),/خارج المدة/);
+  now += 11*60000;
+  await run();
+  assert.match(lines.at(-1),/خارج المدة/);
+});
+
+test('matching the two actual sources requires all five fields and the exact same second', async () => {
+  const { pairedClock } = await import('../../src/reading-format.js');
+  const ref = { ts:Date.now()-90000, soc:99,gridV:212,batV:53.1,pvW:0,outW:1509,stale:false };
+  const epoch = ref.ts-18000000;
+  const sample = {...ref,epoch,ts:epoch,stale:true};
+  assert.equal(pairedClock(ref,sample,0,15).delta,18000000);
+  for (const change of [{outW:1278},{batV:null},{ts:epoch-1000},{epoch:null}])
+    assert.equal(pairedClock(ref,{...sample,...change},0,15),null);
+});
