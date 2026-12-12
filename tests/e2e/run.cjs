@@ -598,6 +598,8 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       const page = await newPage(browser, { loggedIn: false });
       await page.route(/geocoding-api\.open-meteo\.com/, (rt) => rt.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ results: [{ name: 'إدلب', admin1: 'محافظة ادلب', country: 'سوريا', latitude: 35.93, longitude: 36.63 }] }) }));
       await page.click('#demoBtn'); await page.waitForSelector('.flow-card');
+      // تثبيت الظهر حتى لا تدخل حالة النهار في نافذة الغروب حسب ساعة خادم الاختبار.
+      await page.clock.setFixedTime(await page.evaluate(() => new Date().setHours(12, 0, 0, 0)));
       // المشهد: كل حالة طقس بسماء وجملة مختلفة ومنطقية
       const scenes = {};
       for (const k of ['clear', 'rain', 'night']) {
