@@ -4,10 +4,11 @@ import { normalize } from './model.js';
 // جلسات القراءة البديلة مؤقتة. لا تُسلَّم إلى التحكم أو التخزين أو العامل الأصلي.
 const routes = new WeakMap();
 const cooldown = 10 * 60000;
-const label = (client) => client.profile === 'shine' ? 'ShineMonitor' : 'DessMonitor';
+const label = (client) => ({ shine: 'ShineMonitor', dessWeb: 'DessMonitor Web', dess: 'DessMonitor' })[client.profile];
 const same = (a, b) => String(a).trim() === String(b).trim();
 const recoverable = (e) => /^ERR_(SYSTEM_EXCEPTION|SIGN|NOT_FOUND_DEVICE)\b/.test(e.desc || '');
-const reason = (e) => e.desc?.match(/^ERR_[A-Z_]+/)?.[0] || (e instanceof ApiError ? e.message : 'تعذّر الاتصال');
+const reason = (e) => e.desc?.match(/^ERR_[A-Z_]+/)?.[0] ||
+  (e instanceof ApiError && !e.desc && !e.message.includes('ERR_') ? e.message : 'تعذّر الاتصال أو القراءة');
 
 function valid(result, dev, options) {
   const serial = result.points.find((p) => /^sn$/i.test(String(p.title).trim()))?.val;
@@ -25,15 +26,17 @@ export async function readDashboard(api, dev, dates, options = {}) {
     state = { key, retryAt: 0 };
     routes.set(api, state);
   }
-  const read = async (client, device) => {
-    const result = await client.dashboardReading(device, dates);
+  const read = async (client, device, english = false) => {
+    const result = english
+      ? { points: await client.lastData(device, 'en'), historical: false }
+      : await client.dashboardReading(device, dates);
     valid(result, dev, options);
-    state.route = { client, device };
-    return { ...result, readSource: label(client) };
+    state.route = { client, device, english };
+    return { ...result, readSource: english ? 'DessMonitor (en)' : label(client) };
   };
   if (state.route) {
-    const { client, device } = state.route;
-    try { return await read(client, device); }
+    const { client, device, english } = state.route;
+    try { return await read(client, device, english); }
     catch { state.route = null; } // العودة إلى الأصل قبل محاولة اكتشاف جديدة
   }
   try {
@@ -46,15 +49,26 @@ export async function readDashboard(api, dev, dates, options = {}) {
     }
     state.retryAt = now + cooldown;
     const notes = [];
-    const other = new WatchPowerApi({
-      profile: api.profile === 'dess' ? 'shine' : 'dess', usr: api.usr, pwdHash: api.pwdHash,
-    });
-    for (const client of [api, other]) {
+    // تغيير لغة طلب القراءة لا يحتاج دخولاً جديداً. لا نعيد محاولة عنوان فشل للتو.
+    if (api.profile === 'dess' && error.desc.startsWith('ERR_SYSTEM_EXCEPTION') && dev.pn && dev.devcode != null) {
+      try { return await read(api, dev, true); }
+      catch (e) {
+        if (e.action === 'authSource') throw e;
+        notes.push('DessMonitor (en) · ' + reason(e));
+      }
+    }
+    const profiles = api.profile === 'dess' ? ['dess', 'dessWeb', 'shine'] : ['shine', 'dess'];
+    for (const profile of profiles) {
       if (!active()) throw error;
-      if (client === other && (!api.usr || !api.pwdHash)) break;
+      if (profile === 'shine' && state.noShine) {
+        notes.push('ShineMonitor · الحساب غير موجود في هذه الجلسة');
+        continue;
+      }
+      if (profile !== api.profile && (!api.usr || !api.pwdHash)) break;
+      const client = profile === api.profile ? api : new WatchPowerApi({ profile, usr: api.usr, pwdHash: api.pwdHash });
       let stage = 'الدخول';
       try {
-        if (client === other) await other.authenticate();
+        if (client !== api) await client.authenticate();
         if (!active()) throw error;
         stage = 'اكتشاف الجهاز';
         const devices = await client.listDevices();
@@ -69,6 +83,7 @@ export async function readDashboard(api, dev, dates, options = {}) {
         return await read(client, device);
       } catch (e) {
         if (!active()) throw error;
+        if (profile === 'shine' && stage === 'الدخول' && e.desc === 'ERR_NOT_FOUND_USR') state.noShine = true;
         notes.push(label(client) + ' · ' + stage + ' (' + reason(e) + ')');
       }
     }

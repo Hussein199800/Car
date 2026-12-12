@@ -13,6 +13,7 @@ const failure = () => { throw Object.assign(new Error('error'), { desc: 'ERR_SYS
 const primary = () => {
   const api = new WatchPowerApi({ usr: 'user', pwdHash: 'hash', token: 'primary' });
   api.dashboardReading = failure;
+  api.lastData = failure;
   api.listDevices = async () => [dev];
   return api;
 };
@@ -28,13 +29,14 @@ test('a changed address is used only for readings, not control', async () => {
 test('secondary session stays separate and is reused for the same device and history', async (t) => {
   const api = primary();
   const auth = t.mock.method(WatchPowerApi.prototype, 'authenticate', async function () {
+    assert.equal(this.profile, 'dessWeb');
     assert.equal(this.token, '');
     this.token = 'secondary';
   });
   t.mock.method(WatchPowerApi.prototype, 'listDevices', async () => [{ ...dev, pn: 'other' }]);
   t.mock.method(WatchPowerApi.prototype, 'dashboardReading', async () => sample());
   t.mock.method(WatchPowerApi.prototype, 'dayHistory', async function (d) { return [this.token, d.pn]; });
-  for (let i = 0; i < 2; i++) assert.equal((await readDashboard(api, dev, [])).readSource, 'ShineMonitor');
+  for (let i = 0; i < 2; i++) assert.equal((await readDashboard(api, dev, [])).readSource, 'DessMonitor Web');
   assert.equal(auth.mock.callCount(), 1);
   assert.deepEqual(await readHistory(api, dev, '2026-12-12'), ['secondary', 'other']);
   assert.equal(api.token, 'primary');
@@ -50,7 +52,7 @@ test('wrong device, stale readings, future times and absent data cannot validate
     for (let i = 0; i < 2; i++) await assert.rejects(readDashboard(api, dev, []), /ShineMonitor/);
     read.mock.restore();
   }
-  assert.equal(auth.mock.callCount(), 4);
+  assert.equal(auth.mock.callCount(), 8);
 });
 
 test('no alternate login after logout, network error or password rejection', async (t) => {
@@ -65,4 +67,60 @@ test('no alternate login after logout, network error or password rejection', asy
     await assert.rejects(readDashboard(other, dev, []));
   }
   assert.equal(auth.mock.callCount(), 0);
+});
+
+test('language recovery reuses existing session without discovery', async () => {
+  const api = primary();
+  api.listDevices = assert.fail;
+  api.lastData = async (d, lang) => {
+    assert.equal(lang, 'en');
+    assert.equal(d.sn, dev.sn);
+    return sample().points;
+  };
+  assert.equal((await readDashboard(api, dev, [])).readSource, 'DessMonitor (en)');
+  api.dashboardReading = assert.fail;
+  assert.equal((await readDashboard(api, dev, [])).points[2].val, '18');
+});
+
+test('DessMonitor Web recovers dated history with isolated auth and no control permission', async (t) => {
+  const api = primary();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { host, searchParams: q } = new URL(url);
+    calls.push([host, q.get('action'), q.get('token'), q.get('source')]);
+    const data = {
+      authSource: { token: 'web', secret: 'web-secret', expire: 3600 },
+      webQueryDeviceEs: { device: [dev] },
+      queryDeviceDataOneDay: { title: sample().points.map(({title}) => ({title})), row: [{field: sample().points.map(p => p.val)}] },
+    }[q.get('action')];
+    return { ok: true, json: async () => data ? { err: 0, dat: data } : {err: 1, desc: 'ERR_SYSTEM_EXCEPTION'} };
+  });
+  const r = await readDashboard(api, dev, ['2026-12-12']);
+  assert.equal(r.historical, true);
+  assert.equal(r.readSource, 'DessMonitor Web');
+  assert.equal(r.points[2].val, '18');
+  const web = new WatchPowerApi({profile:'dessWeb'});
+  await assert.rejects(web.request('setDeviceCtrlValue'), /للقراءة فقط/);
+  assert.deepEqual(calls, [
+    ['web.dessmonitor.com', 'authSource', null, '1'],
+    ['web.dessmonitor.com', 'webQueryDeviceEs', 'web', null],
+    ['web.dessmonitor.com', 'queryDeviceLastData', 'web', null],
+    ['web.dessmonitor.com', 'queryDeviceDataOneDay', 'web', null],
+  ]);
+});
+
+test('unknown Shine account is not retried after cooldown and failure messages contain no raw secrets', async (t) => {
+  const api = primary();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const calls = [];
+  t.mock.method(WatchPowerApi.prototype, 'authenticate', async function () {
+    calls.push(this.profile);
+    throw Object.assign(new Error('secret'), {desc: this.profile === 'shine' ? 'ERR_NOT_FOUND_USR' : 'ERR_SYSTEM_EXCEPTION(secret)'});
+  });
+  for (let i=0; i<2; i++) {
+    await assert.rejects(readDashboard(api, dev, []), e => /DessMonitor Web/.test(e.message) && !e.message.includes('secret'));
+    now += 610000;
+  }
+  assert.deepEqual(calls, ['dessWeb', 'shine', 'dessWeb']);
 });

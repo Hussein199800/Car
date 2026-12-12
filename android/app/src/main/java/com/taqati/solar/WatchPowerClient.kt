@@ -129,10 +129,21 @@ class WatchPowerClient(
         return json
     }
 
-    fun lastData(dev: Device): List<Point> {
+    // لا تتغيّر الجلسة ولا مسار الأوامر. المراقبة فقط تجرّب صيغة اللغة الثانية.
+    fun monitorData(dev: Device): List<Point> = try {
+        lastData(dev)
+    } catch (e: ApiException) {
+        if (session.profile != "dess" || e.message?.startsWith("ERR_SYSTEM_EXCEPTION") != true) throw e
+        lastData(dev, "en").also { points ->
+            val serial = points.firstOrNull { it.title.trim().equals("SN", true) }?.value?.trim()
+            if (!serial.isNullOrEmpty() && serial != dev.sn) throw ApiException("الرقم التسلسلي غير مطابق")
+        }
+    }
+
+    fun lastData(dev: Device, language: String = "en_US"): List<Point> {
         val res = request(
             "queryDeviceLastData",
-            linkedMapOf("pn" to dev.pn, "devcode" to dev.devcode, "devaddr" to dev.devaddr, "sn" to dev.sn, "i18n" to "en_US"),
+            linkedMapOf("pn" to dev.pn, "devcode" to dev.devcode, "devaddr" to dev.devaddr, "sn" to dev.sn, "i18n" to language),
         )
         val arr = res.optJSONArray("dat") ?: res.optJSONObject("dat")?.optJSONArray("data") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->

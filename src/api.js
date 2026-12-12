@@ -8,6 +8,7 @@ const COMPANY_KEY = 'bnrl_frRFjEz8Mkn';
 
 export const PROFILES = {
   dess: { base: 'https://api.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
+  dessWeb: { base: 'https://web.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
   shine: { base: 'https://ios.shinemonitor.com/public/', authAction: 'auth', source: '0' },
 };
 
@@ -116,6 +117,7 @@ export class WatchPowerApi {
       _app_client_: APP.client,
       _app_id_: APP.id,
       _app_version_: APP.version,
+      ...(this.profile === 'dessWeb' ? { lang: 'en_US' } : {}),
     }, false);
     const dat = res.dat || {};
     if (!dat.token || !dat.secret) throw new ApiError('استجابة دخول غير صالحة', -1);
@@ -127,6 +129,8 @@ export class WatchPowerApi {
   async request(action, params = {}, retry = true) {
     const p = PROFILES[this.profile];
     const isAuth = action === p.authAction;
+    if (this.profile === 'dessWeb' && ![p.authAction, 'webQueryDeviceEs', 'queryDeviceLastData', 'queryDeviceDataOneDay'].includes(action))
+      throw new ApiError('مسار الويب للقراءة فقط');
     if (!isAuth && (!this.token || Date.now() > this.expire - 120000)) await this.authenticate();
 
     const salt = String(Date.now());
@@ -181,6 +185,12 @@ export class WatchPowerApi {
       });
     };
 
+    // واجهة الويب تعرض أجهزة الحساب مباشرة، دون طلب معرّف محطة.
+    if (this.profile === 'dessWeb') {
+      const r = await this.request('webQueryDeviceEs');
+      (r.dat?.device || []).forEach(add);
+      return devices;
+    }
     let plants = [];
     try {
       const r = await this.request('queryPlants', { pagesize: 50 });
@@ -219,8 +229,8 @@ export class WatchPowerApi {
   }
 
   // آخر قراءة: مصفوفة من {title, val, unit}
-  async lastData(dev) {
-    const r = await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n: 'en_US' });
+  async lastData(dev, i18n = 'en_US') {
+    const r = await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n });
     const dat = r.dat;
     if (Array.isArray(dat)) return dat;
     if (Array.isArray(dat?.data)) return dat.data;
@@ -269,6 +279,17 @@ export class WatchPowerApi {
 
   // سجل يوم كامل: يعيد {titles, rows}
   async dayHistory(dev, date) {
+    if (this.profile === 'dessWeb') {
+      try {
+        const r = await this.request('queryDeviceDataOneDay', { ...this.devParams(dev), date, i18n: 'en_US' });
+        const titles = (r.dat?.title || []).map(t => t.title);
+        const rows = (r.dat?.row || []).map(r => r.field || []);
+        return { titles, rows };
+      } catch (e) {
+        if (isNoRecord(e)) return { titles: [], rows: [] };
+        throw e;
+      }
+    }
     const titles = [];
     const rows = [];
     for (let page = 0; page < 30; page++) {

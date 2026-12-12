@@ -222,6 +222,21 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, { api: (action, q) => {
+        if (action === 'authSource') return { err: 0, dat: {token: 'web', secret: 'other', expire: 7200} };
+        if (action === 'webQueryDeviceEs') return {err: 0, dat: {device: [DEVICE]}};
+        if (action === 'queryDeviceLastData' && q.get('token') === 'web')
+          return {err: 0, dat: points(Date.now() - 180000, {SN: DEVICE.sn, 'Battery Capacity': '18'})};
+        if (action.startsWith('queryDevice')) return {err: 1, desc: 'ERR_SYSTEM_EXCEPTION'};
+      } });
+      await page.waitForSelector('.dev .dot.on');
+      check('استعادة قراءة الجهاز من واجهة الويب لنفس الخدمة قبل تجربة حساب آخر',
+        (await text(page, '.banner')).includes('DessMonitor Web') && (await text(page, '.ring-txt')).includes('18%') &&
+        page.calls.some(c => c.params.i18n === 'en') && !page.calls.some(c => c.action === 'auth'));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });

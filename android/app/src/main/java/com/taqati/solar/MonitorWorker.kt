@@ -44,7 +44,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
 
         val client = WatchPowerClient(session)
         val points = try {
-            client.lastData(dev)
+            client.monitorData(dev)
         } catch (e: Exception) {
             if (SecureStore.get(ctx, "session") != original || MainActivity.inForeground ||
                 prefs.getString(MonitorStore.CONFIG, null) != cfgJson) return Result.success()
