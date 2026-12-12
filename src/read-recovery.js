@@ -26,17 +26,18 @@ export async function readDashboard(api, dev, dates, options = {}) {
     state = { key, retryAt: 0 };
     routes.set(api, state);
   }
-  const read = async (client, device, english = false) => {
-    const result = english
-      ? { points: await client.lastData(device, 'en'), historical: false }
+  const read = async (client, device, method = 'regular') => {
+    const result = method === 'grouped'
+      ? { points: await client.groupedData(device), historical: false }
+      : method === 'english' ? { points: await client.lastData(device, 'en'), historical: false }
       : await client.dashboardReading(device, dates);
     valid(result, dev, options);
-    state.route = { client, device, english };
-    return { ...result, readSource: english ? 'DessMonitor (en)' : label(client) };
+    state.route = { client, device, method };
+    return { ...result, grouped: method === 'grouped', readSource: method === 'grouped' ? 'DessMonitor · القياسات المجمّعة' : method === 'english' ? 'DessMonitor (en)' : label(client) };
   };
   if (state.route) {
-    const { client, device, english } = state.route;
-    try { return await read(client, device, english); }
+    const { client, device, method } = state.route;
+    try { return await read(client, device, method); }
     catch { state.route = null; } // العودة إلى الأصل قبل محاولة اكتشاف جديدة
   }
   try {
@@ -51,7 +52,12 @@ export async function readDashboard(api, dev, dates, options = {}) {
     const notes = [];
     // تغيير لغة طلب القراءة لا يحتاج دخولاً جديداً. لا نعيد محاولة عنوان فشل للتو.
     if (api.profile === 'dess' && error.desc.startsWith('ERR_SYSTEM_EXCEPTION') && dev.pn && dev.devcode != null) {
-      try { return await read(api, dev, true); }
+      try { return await read(api, dev, 'grouped'); }
+      catch (e) {
+        if (!active() || e.action === 'authSource') throw e;
+        notes.push('القياسات المجمّعة · ' + reason(e));
+      }
+      try { return await read(api, dev, 'english'); }
       catch (e) {
         if (e.action === 'authSource') throw e;
         notes.push('DessMonitor (en) · ' + reason(e));

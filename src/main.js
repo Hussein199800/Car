@@ -1,3 +1,4 @@
+import { checkReads } from './read-check.js';
 import './styles.css';
 import { readDashboard, readHistory } from './read-recovery.js';
 import './theme.css';
@@ -48,7 +49,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.7';
+const VERSION = '4.0.8';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -462,10 +463,9 @@ function openTour() {
 
 // ما الجديد في هذا الإصدار: يظهر مرة واحدة بعد التحديث
 const WHATS_NEW = [
-  'عند فشل التحديث تظهر آخر قراءة محفوظة ووقتها مع زر لتفاصيل الخطأ، وتبقى حالة الاتصال غير مؤكدة.',
-  'عند تعذّر تحميل صفحات السجل بخطأ من الخادم، يطلب التطبيق سجل اليوم كاملاً.',
-  'تستخدم الرئيسية أحدث عيّنة مؤرّخة من السجل المتاح، وتستفيد التقارير من طريقة القراءة نفسها.',
-  'إذا رفض الخادم الطلب الجديد أيضاً، يظهر رمز الخطأ بجانب «سجل اليوم الكامل».',
+  'طريقة قراءة إضافية للبطارية والشبكة والحمل والألواح عند تعذر جلب البيانات المعتادة.',
+  'عند فشل التحديث، اضغط «فحص القراءات» لمعرفة حالة الطلبات وسجل اليوم والأمس من الخادم مباشرة.',
+  'تحسين تحميل السجل عندما يعيد الخادم صفحات أصغر من الحجم المطلوب.',
 ];
 function openWhatsNew() {
   store.set('seenVersion', VERSION);
@@ -510,7 +510,7 @@ function back() {
 function connState() {
   const m = state.model;
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
-  if (!m) return state.netError ? { cls: 'off', text: state.netError } : { cls: '', text: 'جارٍ التحميل…' };
+  if (!m) return state.netError ? { cls: 'warn', text: 'تعذّر تحديث القراءات' } : { cls: '', text: 'جارٍ التحميل…' };
   if (m.age < -FUTURE_TOLERANCE_MS) return { cls: 'warn', text: 'تحقّق من توقيت المحطة' };
   if (state.netError || state.fromCache) return { cls: 'warn', text: m.ts ? `قراءة محفوظة · ${fmt.ago(m.age)}` : 'قراءة محفوظة' };
   if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
@@ -580,6 +580,34 @@ function switchDevice(snv) {
 }
 
 // شريط الحالة: يوضّح متى تكون البيانات غير حيّة
+const checkButton = '<button class="btn ghost wide" id="checkReads">فحص القراءات</button>';
+let checkingReads = false;
+async function showReadCheck() {
+  const client = api, dev = device();
+  if (!dev || state.demo || checkingReads) return;
+  const el = document.createElement('div');
+  el.className = 'modal';
+  el.innerHTML = `<div class="sheet read-check"><h3>فحص القراءات · ${VERSION}</h3>
+    <small>من خادم الحساب مباشرة، دون القراءات المحفوظة. التوقيت المعروض بتوقيت الهاتف.</small>
+    <div aria-live="polite"></div><p>جارٍ الفحص…</p><button class="btn ghost wide">إغلاق</button></div>`;
+  document.body.appendChild(el);
+  const active = () => el.isConnected && api === client && device() === dev;
+  const close = () => el.remove();
+  el.onclick = e => { if (e.target === el || e.target.closest('button')) close(); };
+  const report = (label, result) => {
+    const row = document.createElement('p');
+    row.innerHTML = `<b>${esc(label)}</b><br><bdi>${esc(result)}</bdi>`;
+    el.querySelector('[aria-live]').appendChild(row);
+  };
+  checkingReads = true;
+  const offset = tzOffset(), date = dayKey(Date.now() - offset);
+  try {
+    await checkReads(client, dev, [date, addDays(date, -1)], { offset, staleMin: state.prefs.staleMin }, report, active);
+    if (active()) el.querySelector('.sheet > p').textContent = 'انتهى الفحص. لا تتضمن النتيجة بيانات الدخول أو رقم الجهاز.';
+    else close();
+  } finally { checkingReads = false; }
+}
+
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
@@ -587,10 +615,10 @@ function banner() {
     const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
     const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
     const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
-    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}</div></div>`;
+    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}${state.netError ? checkButton : ''}</div></div>`;
   }
   if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
-  if (m?.readSource && !m.stale) return `<div class="banner warn">${icons.info}<span>القراءة ${m.historical ? 'من السجل' : 'المباشرة'} عبر ${esc(m.readSource)} · ${esc(fmt.time(m.ts))}. مسار القراءة البديل يخص التطبيق المفتوح فقط.</span></div>`;
+  if (m?.readSource && !m.stale) return `<div class="banner warn">${icons.info}<span>القراءة ${m.historical ? 'من السجل' : 'المباشرة'} عبر ${esc(m.readSource)} · ${esc(fmt.time(m.ts))}. مسار القراءة البديل يخص التطبيق المفتوح فقط.${m.grouped ? ' بعض الحقول غير متاحة.' + checkButton : ''}</span></div>`;
   if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
@@ -686,7 +714,7 @@ async function refresh(manual = false) {
   renderHeader();
   try {
     const serverDay = dayKey(Date.now() - tzOffset());
-    const { points, historical, readSource } = state.demo
+    const { points, historical, readSource, grouped } = state.demo
       ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
       : await readDashboard(client, d, [serverDay, addDays(serverDay, -1)], {
         offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
@@ -698,6 +726,7 @@ async function refresh(manual = false) {
     const model = normalize(points, state.prefs.staleMin, tzOffset());
     model.historical = historical;
     model.readSource = readSource;
+    model.grouped = !!grouped;
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -727,7 +756,7 @@ async function refresh(manual = false) {
     state.model = currentReading();
     if (state.model) pushWidget(state.model);
     if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر تحديث القراءات', err.message);
-    if (manual && !state.model) toast(err.message, 'bad');
+    if (manual && !state.model) toast('تعذّر التحديث، راجع تفاصيل الخطأ', 'bad');
   } finally {
     state.loading = false;
     if (state.switched) {
@@ -748,7 +777,15 @@ async function refresh(manual = false) {
 const pollMs = () => (isNative ? 60 : Math.max(5, store.get('devPollSec', 60))) * 1000;
 function startPolling() {
   stopPolling();
-  pollTimer = setInterval(() => refresh(), pollMs());
+  // نقلّل الضغط أثناء الأعطال الطويلة. التحديث اليدوي يبقى متاحاً في أي وقت.
+  let ticks = 0;
+  pollTimer = setInterval(() => {
+    if (state.loading || checkingReads) return;
+    const every = state.fails >= 5 ? 5 : state.fails >= 3 ? 2 : 1;
+    if (++ticks < every) return;
+    ticks = 0;
+    refresh();
+  }, pollMs());
   validityTimer = setInterval(() => {
     const was = state.model?.stale;
     state.model = currentReading();
@@ -850,14 +887,14 @@ function checkAlerts(m) {
   if (m.stale) return; // لا نبني تنبيهات على قيم قديمة
 
   const fault = m.fault || (/fault/i.test(m.mode || '') ? trValue(m.mode) : null);
-  if (fault !== (state.flags.faultCode || null)) {
+  if (!m.grouped && fault !== (state.flags.faultCode || null)) {
     if (fault) {
       logEvent('fault', 'bad', 'عطل في الإنفرتر', `أبلغ الجهاز عن عطل: ${fault}`, true);
     } else if (state.flags.faultCode) logEvent('fault', 'ok', 'زال العطل', `العطل السابق: ${state.flags.faultCode}`);
     state.flags.faultCode = fault;
   }
   if (m.warning && m.warning !== state.flags.warnCode) logEvent('fault', 'warn', 'تحذير من الإنفرتر', `الرمز: ${m.warning}`);
-  state.flags.warnCode = m.warning;
+  if (!m.grouped) state.flags.warnCode = m.warning;
 
   // هامش رجوع (hysteresis): التنبيه لا يُعاد تسليحه إلا بعد ابتعاد واضح عن الحد،
   // حتى لا تتكرر الإشعارات مع تذبذب القراءة حول الحد نفسه
@@ -1016,7 +1053,7 @@ function viewHome() {
   const m = state.model;
   if (!m) {
     return state.netError
-      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>${esc(state.netError)}</p><button class="btn primary" id="retryBtn">إعادة المحاولة</button></div>`
+      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>ستتكرر المحاولة تلقائياً أثناء فتح التطبيق. حالة الإنفرتر غير مؤكدة.</p><details class="read-errors"><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details><button class="btn primary" id="retryBtn">إعادة المحاولة</button>${checkButton}</div>`
       : '<div class="empty"><div class="spinner"></div>جارٍ جلب بيانات الإنفرتر…</div>';
   }
   const pages = { load: pageLoad, battery: pageBattery, solar: pageSolar, grid: pageGrid, device: pageDevice };
@@ -1200,6 +1237,8 @@ function urgentTip(m) {
   return t ? `<button class="banner warn tip-banner" data-goto="reports:advisor">${icons.bulb}<span><b>${esc(t.title)}</b>${esc(t.body)}</span></button>` : '';
 }
 AFTER.home = () => {
+  const check = $('#checkReads');
+  if (check) check.onclick = showReadCheck;
   bindGoto();
   loadPlantInfo().then(() => loadWeather());
   document.querySelectorAll('[data-demo-sky]').forEach((b) => {

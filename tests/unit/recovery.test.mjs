@@ -14,6 +14,7 @@ const primary = () => {
   const api = new WatchPowerApi({ usr: 'user', pwdHash: 'hash', token: 'primary' });
   api.dashboardReading = failure;
   api.lastData = failure;
+  api.groupedData = failure;
   api.listDevices = async () => [dev];
   return api;
 };
@@ -123,4 +124,43 @@ test('unknown Shine account is not retried after cooldown and failure messages c
     now += 610000;
   }
   assert.deepEqual(calls, ['dessWeb', 'shine', 'dessWeb']);
+});
+
+test('grouped response uses absolute sample time, ignores mismatched units and rejects stale or missing timestamps', async () => {
+  const {groupedPoints} = await import('../../src/reading-format.js');
+  const {normalize} = await import('../../src/model.js');
+  const pars = {bt_: [
+    {id:'bt_grid_voltage',val:'184.6'}, {par:'bt_battery_capacity', val:'44'},
+    {id:'bt_load_active_power_sole',val:'266'}, {id:'bt_input_power',val:'2',unit:'kW'},
+  ]};
+  const epoch = Date.now()-180000;
+  const m = normalize(groupedPoints({pars,gts:String(epoch)}),15,10800000);
+  assert.equal(m.ts,epoch);
+  assert.equal(m.gridV,184.6);
+  assert.equal(m.soc,44);
+  assert.equal(m.outW,266);
+  assert.equal(m.pvW,null);
+  assert.equal(normalize(groupedPoints({pars,gts:epoch-3600000})).stale,true);
+  assert.deepEqual(groupedPoints({pars}),[]);
+  assert.deepEqual(groupedPoints({pars,gts:'2026-02-31 01:01:01'}),[]);
+  assert.equal(normalize(groupedPoints({pars,gts:fmt.iso(epoch)})).stale,false);
+});
+
+test('short pages still fetch the full 296 samples and local rows do not count as server readings',async () => {
+  const {checkReads} = await import('../../src/read-check.js');
+  const api = new WatchPowerApi();
+  api.lastData = failure;
+  api.groupedData = failure;
+  const pages = [];
+  api.request = async (_, {page}) => {
+    pages.push(page);
+    return {dat:{total:296,title:[{title:'Timestamp'},{title:'Grid Voltage'}],
+      row:Array.from({length:page === 2 ? 96 : 100}, (_,i)=>({
+        field:[fmt.iso(Date.now() - (page*100+i)*290000), '184.6']
+      }))}};
+  };
+  const out=[];
+  await checkReads(api,dev,['2026-12-11'],{offset:0,staleMin:15},(_,s)=>out.push(s),()=>true);
+  assert.deepEqual(pages,[0,1,2]);
+  assert.match(out[2], /وصلت 296 · صالحة 296/);
 });
