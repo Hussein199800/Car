@@ -1,6 +1,6 @@
 // تحويل القياسات المجمّعة إلى أسماء ووحدات القراءة المعتادة.
 // https://github.com/davidsmfreire/shinemonitor-api/blob/main/python/shinemonitor_api/models.py
-import { fmt, parseTs } from './model.js';
+import { fmt, parseTs, validity } from './model.js';
 
 const fields = new Map(Object.entries({
   bt_grid_voltage: ['Grid Voltage', 'V'],
@@ -42,4 +42,25 @@ export function groupedPoints(dat) {
     }
   }
   return points;
+}
+
+// لا نستنتج فرق الساعة من عمر العينة. نطابق وقت السجل الرسمي لنفس العينة حتى الثانية.
+export function matchClock(m, official, offset, staleMin, now = Date.now()) {
+  const t = parseTs(official);
+  if (!t || fmt.iso(t) !== official || !m.ts || !m.stale) return null;
+  const age = now - (t + offset);
+  const delta = t + offset - Math.floor(m.ts / 1000) * 1000;
+  if (age < 0 || age >= staleMin * 60000 || !delta || Math.abs(delta) > 14 * 3600000 || delta % 900000) return null;
+  return { delta, offset, epoch: !!m.epoch, start: m.ts, until: now + 12 * 3600000 };
+}
+
+export function adjustGrouped(points, clock, offset, staleMin) {
+  if (!clock || clock.offset !== offset || Date.now() >= clock.until) return points;
+  const p = points.find(p => p.title === 'Timestamp');
+  if (!p || !!p.epoch !== clock.epoch) return points;
+  const raw = p.epoch || (parseTs(p.val) + offset);
+  if (!raw || raw < clock.start || !validity(raw, staleMin).stale) return points;
+  const epoch = raw + clock.delta;
+  if (validity(epoch, staleMin).stale) return points;
+  return points.map(x => x === p ? { ...p, epoch, val: fmt.iso(epoch), adjusted: true } : x);
 }

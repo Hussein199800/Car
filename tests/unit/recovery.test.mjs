@@ -164,3 +164,31 @@ test('short pages still fetch the full 296 samples and local rows do not count a
   assert.deepEqual(pages,[0,1,2]);
   assert.match(out[2], /وصلت 296 · صالحة 296/);
 });
+
+test('grouped readings recover before alternate login cooldown ends', async () => {
+  const api = primary();
+  api.pwdHash = null;
+  api.groupedData = async () => sample(dev.sn, 305).points;
+  await assert.rejects(readDashboard(api, dev, []));
+  api.groupedData = async () => sample(dev.sn, 5).points;
+  assert.equal((await readDashboard(api, dev, [])).grouped, true);
+});
+
+test('only a matched official timestamp corrects grouped data, without refreshing a frozen sample', async t => {
+  const { matchClock, groupedPoints, adjustGrouped } = await import('../../src/reading-format.js');
+  const { normalize } = await import('../../src/model.js');
+  let now = new Date(2026,11,12,23,21,15).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const epoch = now - 305*60000 + 432;
+  const points = groupedPoints({gts:epoch,pars:{}});
+  const m = {...normalize(points), epoch};
+  assert.equal(matchClock(m,'2026-12-12 23:16:14',0,15), null);
+  assert.equal(matchClock(m,'2026-12-12 18:16:15',0,15), null);
+  const clock = matchClock(m,'2026-12-12 23:16:15',0,15);
+  assert.equal(clock.delta, 5*3600000);
+  assert.equal(normalize(adjustGrouped(points,clock,0,15)).ts,epoch+clock.delta);
+  assert.equal(adjustGrouped(points,clock,3600000,15),points);
+  now += 11*60000;
+  assert.equal(adjustGrouped(points,clock,0,15),points);
+  assert.equal(normalize(points).stale,true);
+});

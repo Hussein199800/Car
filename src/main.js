@@ -1,6 +1,7 @@
 import { checkReads } from './read-check.js';
 import './styles.css';
-import { readDashboard, readHistory } from './read-recovery.js';
+import { matchClock } from './reading-format.js';
+import { readDashboard, readHistory, setGroupedClock } from './read-recovery.js';
 import './theme.css';
 import { timePoints, replayAt } from './timeline.js';
 import { viewSimulation, bindSimulation } from './simulate.js';
@@ -49,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.8';
+const VERSION = '4.0.9';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -593,7 +594,7 @@ async function showReadCheck() {
   document.body.appendChild(el);
   const active = () => el.isConnected && api === client && device() === dev;
   const close = () => el.remove();
-  el.onclick = e => { if (e.target === el || e.target.closest('button')) close(); };
+  el.onclick = e => { if (e.target === el || e.target.closest('.sheet > button')) close(); };
   const report = (label, result) => {
     const row = document.createElement('p');
     row.innerHTML = `<b>${esc(label)}</b><br><bdi>${esc(result)}</bdi>`;
@@ -602,7 +603,36 @@ async function showReadCheck() {
   checkingReads = true;
   const offset = tzOffset(), date = dayKey(Date.now() - offset);
   try {
-    await checkReads(client, dev, [date, addDays(date, -1)], { offset, staleMin: state.prefs.staleMin }, report, active);
+    let sample;
+    await checkReads(client, dev, [date, addDays(date, -1)], {
+      offset, staleMin: state.prefs.staleMin, onSample: m => { sample = m; },
+    }, report, active);
+    if (active() && (sample || state.model?.adjusted)) {
+      const panel = document.createElement('div');
+      panel.innerHTML = state.model?.adjusted
+        ? '<button class="btn ghost wide">إلغاء تصحيح الوقت</button>'
+        : `<details><summary>مطابقة الوقت مع WatchPower</summary>
+          <p>افتح أحدث سجل History لنفس الجهاز. إذا تطابقت القيم أعلاه، اكتب تاريخ ووقت Timestamp كما يظهر في السجل بالثواني، بصيغة 24 ساعة. لا تدخل ساعة الهاتف.</p>
+          <input aria-label="وقت سجل WatchPower" dir="ltr" placeholder="YYYY-MM-DD HH:MM:SS" maxlength="19" autocomplete="off">
+          <p>التصحيح مؤقت للشاشة فقط. لا يدخل في التقارير أو التنبيهات.</p>
+          <button class="btn wide">القيم متطابقة، طبّق التصحيح</button><p role="status"></p></details>`;
+      el.querySelector('.sheet > button').before(panel);
+      const input = panel.querySelector('input');
+      panel.querySelector('button').onclick = () => {
+        if (!active()) return;
+        const value = input?.value.trim().replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 1632));
+        const clock = input ? matchClock(sample, value, offset, state.prefs.staleMin) : null;
+        if (input && !clock) {
+          panel.querySelector('[role=status]').textContent = 'لم تتطابق الثواني أو فرق التوقيت أو أن السجل قديم. أعد الفحص وقارن أحدث سجل.';
+          return;
+        }
+        setGroupedClock(client, dev, clock);
+        if (state.model?.adjusted) { state.model = null; loadCache(); }
+        close();
+        if (state.loading) state.switched = true;
+        else refresh(true);
+      };
+    }
     if (active()) el.querySelector('.sheet > p').textContent = 'انتهى الفحص. لا تتضمن النتيجة بيانات الدخول أو رقم الجهاز.';
     else close();
   } finally { checkingReads = false; }
@@ -611,6 +641,7 @@ async function showReadCheck() {
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
+  if (m?.adjusted) return `<div class="banner warn"><div><b>قياسات مجمّعة بتوقيت مصحّح مؤقتًا</b> ${esc(fmt.dateTime(m.ts))} · ${m.stale ? 'قراءة قديمة، الحالة غير مؤكدة' : 'للعرض فقط دون التقارير والتنبيهات'}${checkButton}</div></div>`;
   if (m && (state.netError || state.fromCache)) {
     const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
     const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
@@ -700,7 +731,7 @@ function loadCache() {
 
 // أداة الشاشة الرئيسية: تُحدَّث مع كل قراءة جديدة (والفحص في الخلفية يحدّثها والتطبيق مغلق)
 function pushWidget(m) {
-  if (state.demo || !m || `${m.ts}:${m.stale}` === state.widgetTs) return;
+  if (state.demo || !m || m.adjusted || `${m.ts}:${m.stale}` === state.widgetTs) return;
   state.widgetTs = `${m.ts}:${m.stale}`;
   // وقت مجهول يبقى 0 (لا «الآن»): الأداة تكتب «وقت القراءة غير معروف» وتعدّ القراءة غير حية
   monitor.widget({ soc: m.soc, batW: m.batW, loadW: m.outW, pvW: m.pvW, stale: !!m.stale || !m.ts, at: m.ts || 0 }).catch(() => {});
@@ -727,6 +758,7 @@ async function refresh(manual = false) {
     model.historical = historical;
     model.readSource = readSource;
     model.grouped = !!grouped;
+    model.adjusted = !!grouped && points.some(p => p.adjusted);
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -734,16 +766,16 @@ async function refresh(manual = false) {
     state.netError = null;
     state.fails = 0;
     if (!state.demo) {
-      store.set('last.' + d.sn, { points, historical, at: state.fetchedAt });
+      if (!model.adjusted) store.set('last.' + d.sn, { points, historical, at: state.fetchedAt });
       // نحفظ الجلسة فقط إذا تجدّد الرمز حتى لا نكتب في التخزين المشفّر كل 30 ثانية
       if (api.session.token !== state.session?.token) {
         state.session = api.session;
         secure.set('session', state.session).catch(() => {});
       }
-      recordSample(d.sn, state.model);
+      if (!model.adjusted) recordSample(d.sn, state.model);
     }
-    if (!historical || !model.stale) checkAlerts(state.model);
-    pushWidget(state.model);
+    if (!model.adjusted && (!historical || !model.stale)) checkAlerts(state.model);
+    if (!model.adjusted) pushWidget(state.model);
     if (manual && historical) toast('تم جلب آخر قراءة متاحة من السجل');
     else if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
   } catch (err) {
@@ -754,7 +786,7 @@ async function refresh(manual = false) {
     // القراءة تفقد صلاحيتها مع الوقت حتى لو فشل الاتصال، لكن لا ننبّه «الإنفرتر غير متصل»:
     // الذي انقطع قد يكون إنترنت الهاتف لا الإنفرتر. التنبيه يأتي من أول اتصال ناجح بلا قراءة جديدة
     state.model = currentReading();
-    if (state.model) pushWidget(state.model);
+    if (state.model && !state.model.adjusted) pushWidget(state.model);
     if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر تحديث القراءات', err.message);
     if (manual && !state.model) toast('تعذّر التحديث، راجع تفاصيل الخطأ', 'bad');
   } finally {
@@ -2384,7 +2416,7 @@ function bindPrefs(root) {
         if (r.display !== 'granted') toast('لم يُسمح بالإشعارات من إعدادات الهاتف', 'bad');
       }
       syncMonitor();
-      if (k === 'staleMin' && state.model) state.model = normalize(state.model.raw.map((r) => ({ title: r.title, val: r.val, unit: r.unit })), state.prefs.staleMin, tzOffset());
+      if (k === 'staleMin' && state.model) state.model = currentReading();
       if (k === 'theme') { applyTheme(); render(); }
       // علامة «محفوظ» بجانب الحقل نفسه بدل رسالة عامة
       const ok = el.parentElement?.querySelector('.saved');

@@ -338,6 +338,22 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const official = Date.now()-300000;
+      const page = await newPage(browser, {api: a => a === 'querySPDeviceLastData'
+        ? {err:0, dat:{gts:String(official-18000000), sn:DEVICE.sn, pars:{bt_:[
+          {id:'bt_grid_voltage',val:'184.6'}, {id:'bt_battery_capacity',val:'44'}, {id:'bt_load_active_power_sole',val:'266'}]}}}
+        : {err:3,desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.click('#checkReads');
+      await page.click('.read-check summary');
+      await page.fill('.read-check input',stamp(official));
+      await page.click('.read-check details button');
+      await page.waitForSelector('.dev .dot.on',{timeout:8000});
+      check('فرق خمس ساعات مؤكد من السجل، مع تمييز التصحيح المؤقت', (await text(page,'.banner')).includes('مصحّح') &&
+        (await text(page,'.ring-txt')).includes('44%') && !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('last.'))));
+      await page.context().close();
+    }
+
     // 6) لا إنترنت ولا بيانات محفوظة → رسالة وزر إعادة محاولة
     {
       const page = await newPage(browser, { api: () => 'abort' });

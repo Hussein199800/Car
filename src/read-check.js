@@ -14,15 +14,22 @@ export async function checkReads(api, dev, dates, options, report, active) {
     try { text = await read(); } catch (e) { text = safeError(e); }
     if (active()) report(label, text);
   };
-  const pointInfo = (points) => {
+  const pointInfo = (points, grouped = false) => {
     const sn = points.find(p => /^sn$/i.test(p.title))?.val;
     if (sn && String(sn).trim() !== String(dev.sn).trim()) return 'جهاز مختلف';
     const m = normalize(points, options.staleMin, options.offset);
     const count = [m.soc, m.gridV, m.pvW, m.outW, m.batV].filter(Number.isFinite).length;
+    if (grouped && m.ts) {
+      const epoch = points.find(p => p.title === 'Timestamp')?.epoch;
+      if (count >= 3 && m.stale) options.onSample?.({ ...m, epoch });
+      return fmt.iso(m.ts) + (epoch ? ' · وقت رقمي' : ' · وقت المحطة') + (m.stale ? ' · خارج المدة' : '') +
+        ' · ' + count + '/5 قياسات · البطارية ' + (m.soc ?? '—') + '% · الحمل ' + (m.outW ?? '—') +
+        ' واط · الشبكة ' + (m.gridV ?? '—') + ' فولت · الألواح ' + (m.pvW ?? '—') + ' واط · البطارية ' + (m.batV ?? '—') + ' فولت';
+    }
     return (m.ts ? fmt.dateTime(m.ts) + (m.stale ? ' · خارج المدة' : '') : 'وقت غير متاح') + ' · ' + count + '/5 قياسات';
   };
   await run('القراءة المباشرة', async () => pointInfo(await api.lastData(dev)));
-  if (api.profile === 'dess') await run('القياسات المجمّعة', async () => pointInfo(await api.groupedData(dev)));
+  if (api.profile === 'dess') await run('القياسات المجمّعة', async () => pointInfo(await api.groupedData(dev), true));
   for (const date of dates) {
     await run('السجل · ' + date, async () => {
       const history = await api.dayHistory(dev, date);
