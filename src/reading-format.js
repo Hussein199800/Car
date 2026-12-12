@@ -48,9 +48,11 @@ export function groupedPoints(dat) {
 export function matchClock(m, official, offset, staleMin, now = Date.now()) {
   const t = parseTs(official);
   if (!t || fmt.iso(t) !== official || !m.ts || !m.stale) return null;
-  const age = now - (t + offset);
-  const delta = t + offset - Math.floor(m.ts / 1000) * 1000;
-  if (age < 0 || age >= staleMin * 60000 || !delta || Math.abs(delta) > 14 * 3600000 || delta % 900000) return null;
+  const difference = t + offset - Math.floor(m.ts / 1000) * 1000;
+  const delta = Math.round(difference / 900000) * 900000;
+  if (Math.abs(difference - delta) > 5000) return null;
+  const age = now - (m.ts + delta);
+  if (age < 0 || age >= staleMin * 60000 || !delta || Math.abs(delta) > 14 * 3600000) return null;
   return { delta, offset, epoch: !!m.epoch, start: m.ts, until: now + 12 * 3600000 };
 }
 
@@ -59,7 +61,7 @@ export function adjustGrouped(points, clock, offset, staleMin) {
   const p = points.find(p => p.title === 'Timestamp');
   if (!p || !!p.epoch !== clock.epoch) return points;
   const raw = p.epoch || (parseTs(p.val) + offset);
-  if (!raw || raw < clock.start || !validity(raw, staleMin).stale) return points;
+  if (!raw || Math.floor(raw / 1000) < Math.floor(clock.start / 1000) || !validity(raw, staleMin).stale) return points;
   const epoch = raw + clock.delta;
   if (validity(epoch, staleMin).stale) return points;
   return points.map(x => x === p ? { ...p, epoch, val: fmt.iso(epoch), adjusted: true } : x);

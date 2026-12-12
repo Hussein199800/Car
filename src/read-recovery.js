@@ -4,12 +4,7 @@ import { normalize } from './model.js';
 
 // جلسات القراءة البديلة مؤقتة. لا تُسلَّم إلى التحكم أو التخزين أو العامل الأصلي.
 const routes = new WeakMap();
-const clocks = new WeakMap();
-export function setGroupedClock(api, dev, clock) {
-  routes.delete(api);
-  if (clock) clocks.set(api, { sn: dev.sn, clock });
-  else clocks.delete(api);
-}
+export function resetRoute(api) { routes.delete(api); }
 const cooldown = 10 * 60000;
 const label = (client) => ({ shine: 'ShineMonitor', dessWeb: 'DessMonitor Web', dess: 'DessMonitor' })[client.profile];
 const same = (a, b) => String(a).trim() === String(b).trim();
@@ -38,26 +33,37 @@ export async function readDashboard(api, dev, dates, options = {}) {
       ? { points: await client.groupedData(device), historical: false }
       : method === 'english' ? { points: await client.lastData(device, 'en'), historical: false }
       : await client.dashboardReading(device, dates);
-    const saved = clocks.get(api);
-    if (method === 'grouped' && saved && saved.sn === dev.sn) {
-      result.points = adjustGrouped(result.points, saved.clock, options.offset, options.staleMin);
+    if (method === 'grouped' && options.clock) {
+      result.points = adjustGrouped(result.points, options.clock, options.offset, options.staleMin);
     }
     valid(result, dev, options);
-    if (saved && saved.sn === dev.sn && !result.points.some(p => p.adjusted)) clocks.delete(api);
     state.route = { client, device, method, until: state.route?.until ?? Date.now() + cooldown };
     return { ...result, grouped: method === 'grouped', readSource: method === 'grouped' ? 'DessMonitor · القياسات المجمّعة' : method === 'english' ? 'DessMonitor (en)' : label(client) };
   };
   let groupedTried = false;
+  // بعد استئناف التطبيق قد يتغير العميل. جرّب المسار المؤكد أولاً دون تأخير تسجيل دخول بديل.
+  if (!state.route && options.clock && api.profile === 'dess' && dev.sn && dev.pn && dev.devcode != null &&
+      Date.now() < options.clock.until && !state.probed) {
+    state.probed = true;
+    state.route = { client: api, device: dev, method: 'grouped', until: Date.now() + cooldown };
+  }
   if (state.route && state.route.method === 'grouped' && Date.now() >= state.route.until) state.route = null;
   if (state.route) {
     groupedTried = state.route.method === 'grouped';
     const { client, device, method } = state.route;
     try { return await read(client, device, method); }
-    catch { state.route = null; } // العودة إلى الأصل قبل محاولة اكتشاف جديدة
+    catch (e) {
+      state.route = null;
+      if (!active() || e.action === 'authSource') throw e;
+      if (groupedTried && options.clock && recoverable(e)) groupedTried = false;
+    } // العودة إلى الأصل قبل محاولة اكتشاف جديدة
   }
   try {
     const result = await api.dashboardReading(dev, dates);
-    clocks.delete(api);
+    if (options.clock && !groupedTried && active() && normalize(result.points, options.staleMin, options.offset).stale) {
+      try { return await read(api, dev, 'grouped'); }
+      catch (e) { if (e.action === 'authSource') throw e; }
+    }
     return result;
   } catch (error) {
     if (!recoverable(error) || !active() || !dev.sn) throw error;

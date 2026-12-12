@@ -339,18 +339,30 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
     }
 
     {
-      const official = Date.now()-300000;
+      let official = Date.now()-300000;
       const page = await newPage(browser, {api: a => a === 'querySPDeviceLastData'
         ? {err:0, dat:{gts:String(official-18000000), sn:DEVICE.sn, pars:{bt_:[
           {id:'bt_grid_voltage',val:'184.6'}, {id:'bt_battery_capacity',val:'44'}, {id:'bt_load_active_power_sole',val:'266'}]}}}
         : {err:3,desc:'ERR_SYSTEM_EXCEPTION'}});
       await page.click('#checkReads');
       await page.click('.read-check summary');
-      await page.fill('.read-check input',stamp(official));
-      await page.click('.read-check details button');
+      await page.click('.read-check details button.ghost');
+      check('تعبئة فرق الساعة دون تطبيق تلقائي', await page.inputValue('.read-check input') === stamp(official));
+      await page.click('.read-check details button:not(.ghost)');
       await page.waitForSelector('.dev .dot.on',{timeout:8000});
       check('فرق خمس ساعات مؤكد من السجل، مع تمييز التصحيح المؤقت', (await text(page,'.banner')).includes('مصحّح') &&
         (await text(page,'.ring-txt')).includes('44%') && !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('last.'))));
+      await page.reload();
+      await page.waitForSelector('.dev .dot.on',{timeout:8000});
+      check('استعادة التصحيح بعد إعادة إنشاء العميل دون تخزين العينة', (await text(page,'.banner')).includes('مصحّح'));
+      official += 240000;
+      await page.click('#refreshBtn');
+      await page.waitForFunction(t=>window.__state.model?.ts===t, official);
+      check('وصول عيّنة جديدة بالتوقيت المصحح', await page.evaluate(()=>!window.__state.fromCache && window.__state.model.adjusted));
+      await page.click('#checkReads');
+      await page.click('.read-check button:has-text("إلغاء تصحيح الوقت")');
+      await page.waitForSelector('#retryBtn');
+      check('إلغاء التصحيح يزيل فرق الساعة', !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('groupClock.'))));
       await page.context().close();
     }
 

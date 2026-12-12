@@ -182,7 +182,8 @@ test('only a matched official timestamp corrects grouped data, without refreshin
   const epoch = now - 305*60000 + 432;
   const points = groupedPoints({gts:epoch,pars:{}});
   const m = {...normalize(points), epoch};
-  assert.equal(matchClock(m,'2026-12-12 23:16:14',0,15), null);
+  assert.equal(matchClock(m,'2026-12-12 23:16:09',0,15), null);
+  assert.equal(matchClock(m,'2026-12-12 23:16:18',0,15).delta, 18000000);
   assert.equal(matchClock(m,'2026-12-12 18:16:15',0,15), null);
   const clock = matchClock(m,'2026-12-12 23:16:15',0,15);
   assert.equal(clock.delta, 5*3600000);
@@ -191,4 +192,28 @@ test('only a matched official timestamp corrects grouped data, without refreshin
   now += 11*60000;
   assert.equal(adjustGrouped(points,clock,0,15),points);
   assert.equal(normalize(points).stale,true);
+});
+
+test('confirmed grouped route survives a new client, a failed poll and midnight without advancing a frozen reading', async t => {
+  const { groupedPoints, matchClock } = await import('../../src/reading-format.js');
+  const { normalize } = await import('../../src/model.js');
+  let now = new Date(2026,11,12,23,59,55).getTime();
+  t.mock.method(Date, 'now', () => now);
+  let epoch = now - 18060000;
+  const points = () => groupedPoints({gts:epoch,sn:dev.sn,pars:{bt_:[{id:'bt_grid_voltage',val:'213.2'}]}});
+  const clock = matchClock({...normalize(points()),epoch},fmt.iso(epoch+18000000),0,15);
+  const options = {clock,offset:0,staleMin:15};
+  const api = primary();
+  api.pwdHash = null;
+  let n = 0;
+  api.groupedData = async () => ++n === 2 ? failure() : points();
+  const read = async () => normalize((await readDashboard(api,dev,[],options)).points).ts;
+  assert.equal(await read(),epoch+18000000);
+  assert.equal(await read(),epoch+18000000);
+  assert.equal(n,3);
+  now += 300000;
+  epoch += 300000;
+  assert.equal(await read(),epoch+18000000);
+  now += 900000;
+  await assert.rejects(read());
 });

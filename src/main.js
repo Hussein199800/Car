@@ -1,7 +1,7 @@
 import { checkReads } from './read-check.js';
 import './styles.css';
 import { matchClock } from './reading-format.js';
-import { readDashboard, readHistory, setGroupedClock } from './read-recovery.js';
+import { readDashboard, readHistory, resetRoute } from './read-recovery.js';
 import './theme.css';
 import { timePoints, replayAt } from './timeline.js';
 import { viewSimulation, bindSimulation } from './simulate.js';
@@ -50,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.9';
+const VERSION = '4.0.10';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -343,6 +343,7 @@ async function logout() {
   resetAlertState();
   state.fromCache = false;
   state.netError = null;
+  store.keys('groupClock.').forEach(store.del);
   ['devices', 'devSn', 'demo'].forEach(store.del);
   const removal = secure.del('session');
   const stopped = monitor.configure({ enabled: false });
@@ -513,6 +514,7 @@ function connState() {
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
   if (!m) return state.netError ? { cls: 'warn', text: 'تعذّر تحديث القراءات' } : { cls: '', text: 'جارٍ التحميل…' };
   if (m.age < -FUTURE_TOLERANCE_MS) return { cls: 'warn', text: 'تحقّق من توقيت المحطة' };
+  if (state.netError && m.adjusted) return { cls: 'warn', text: 'تعذّر التحديث · ' + fmt.ago(m.age) };
   if (state.netError || state.fromCache) return { cls: 'warn', text: m.ts ? `قراءة محفوظة · ${fmt.ago(m.age)}` : 'قراءة محفوظة' };
   if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
   if (m.stale) return { cls: 'off', text: `الإنفرتر غير متصل · آخر قراءة ${fmt.ago(m.age)}` };
@@ -582,6 +584,17 @@ function switchDevice(snv) {
 
 // شريط الحالة: يوضّح متى تكون البيانات غير حيّة
 const checkButton = '<button class="btn ghost wide" id="checkReads">فحص القراءات</button>';
+// لا نحفظ القياسات أو الجلسة هنا. التصحيح تابع للجهاز، لا لكائن الاتصال المتغيّر.
+const clockKey = dev => 'groupClock.' + dev.sn;
+function deviceClock(dev) {
+  const c = store.get(clockKey(dev), null);
+  if (!c) return null;
+  if (api.profile === 'dess' && c.until > Date.now() && c.until <= Date.now() + 43200000 &&
+      Number.isFinite(c.start) && Number.isInteger(c.delta) && c.delta && !(c.delta % 900000) &&
+      Math.abs(c.delta) <= 50400000 && c.offset === tzOffset(dev.sn)) return c;
+  store.del(clockKey(dev));
+  return null;
+}
 let checkingReads = false;
 async function showReadCheck() {
   const client = api, dev = device();
@@ -592,7 +605,7 @@ async function showReadCheck() {
     <small>من خادم الحساب مباشرة، دون القراءات المحفوظة. التوقيت المعروض بتوقيت الهاتف.</small>
     <div aria-live="polite"></div><p>جارٍ الفحص…</p><button class="btn ghost wide">إغلاق</button></div>`;
   document.body.appendChild(el);
-  const active = () => el.isConnected && api === client && device() === dev;
+  const active = () => el.isConnected && api.usr === client.usr && api.profile === client.profile && device() === dev;
   const close = () => el.remove();
   el.onclick = e => { if (e.target === el || e.target.closest('.sheet > button')) close(); };
   const report = (label, result) => {
@@ -607,18 +620,30 @@ async function showReadCheck() {
     await checkReads(client, dev, [date, addDays(date, -1)], {
       offset, staleMin: state.prefs.staleMin, onSample: m => { sample = m; },
     }, report, active);
-    if (active() && (sample || state.model?.adjusted)) {
+    const calibrated = active() && deviceClock(dev);
+    if (active() && (sample || calibrated)) {
       const panel = document.createElement('div');
-      panel.innerHTML = state.model?.adjusted
+      panel.innerHTML = calibrated
         ? '<button class="btn ghost wide">إلغاء تصحيح الوقت</button>'
         : `<details><summary>مطابقة الوقت مع WatchPower</summary>
           <p>افتح أحدث سجل History لنفس الجهاز. إذا تطابقت القيم أعلاه، اكتب تاريخ ووقت Timestamp كما يظهر في السجل بالثواني، بصيغة 24 ساعة. لا تدخل ساعة الهاتف.</p>
           <input aria-label="وقت سجل WatchPower" dir="ltr" placeholder="YYYY-MM-DD HH:MM:SS" maxlength="19" autocomplete="off">
-          <p>التصحيح مؤقت للشاشة فقط. لا يدخل في التقارير أو التنبيهات.</p>
+          <p>التصحيح لهذا الجهاز حتى 12 ساعة للعرض فقط. لا يدخل في التقارير أو التنبيهات.</p>
           <button class="btn wide">القيم متطابقة، طبّق التصحيح</button><p role="status"></p></details>`;
       el.querySelector('.sheet > button').before(panel);
       const input = panel.querySelector('input');
-      panel.querySelector('button').onclick = () => {
+      // فرق خمس ساعات موثّق لبعض الأجهزة فقط. نعرض الوقت للمقارنة دون اختياره تلقائياً.
+      if (input && sample.epoch) {
+        const proposed = fmt.iso(sample.ts + 18000000 - offset);
+        if (matchClock(sample, proposed, offset, state.prefs.staleMin)) {
+          const fill = document.createElement('button');
+          fill.className = 'btn ghost wide';
+          fill.textContent = 'إدخال فرق خمس ساعات · ' + proposed;
+          fill.onclick = () => { input.value = proposed; };
+          input.after(fill);
+        }
+      }
+      panel.querySelector('button:not(.ghost), :scope > button').onclick = () => {
         if (!active()) return;
         const value = input?.value.trim().replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 1632));
         const clock = input ? matchClock(sample, value, offset, state.prefs.staleMin) : null;
@@ -626,7 +651,9 @@ async function showReadCheck() {
           panel.querySelector('[role=status]').textContent = 'لم تتطابق الثواني أو فرق التوقيت أو أن السجل قديم. أعد الفحص وقارن أحدث سجل.';
           return;
         }
-        setGroupedClock(client, dev, clock);
+        if (clock) store.set(clockKey(dev), clock);
+        else store.del(clockKey(dev));
+        resetRoute(api);
         if (state.model?.adjusted) { state.model = null; loadCache(); }
         close();
         if (state.loading) state.switched = true;
@@ -641,6 +668,10 @@ async function showReadCheck() {
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
+  if (m?.adjusted && state.netError) {
+    const expired = revalidate(m, state.prefs.staleMin).stale;
+    return `<div class="banner warn"><div><b>تعذّر تحديث القياسات المجمّعة</b> · آخر قراءة بتوقيت مصحّح ${esc(fmt.dateTime(m.ts))} · ${expired ? 'انتهت صلاحيتها' : 'تعذّر تأكيد الاتصال الآن'}<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>${checkButton}</div></div>`;
+  }
   if (m?.adjusted) return `<div class="banner warn"><div><b>قياسات مجمّعة بتوقيت مصحّح مؤقتًا</b> ${esc(fmt.dateTime(m.ts))} · ${m.stale ? 'قراءة قديمة، الحالة غير مؤكدة' : 'للعرض فقط دون التقارير والتنبيهات'}${checkButton}</div></div>`;
   if (m && (state.netError || state.fromCache)) {
     const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
@@ -748,7 +779,7 @@ async function refresh(manual = false) {
     const { points, historical, readSource, grouped } = state.demo
       ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
       : await readDashboard(client, d, [serverDay, addDays(serverDay, -1)], {
-        offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
+        clock: deviceClock(d), offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
       });
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
     // ولا يُستنتج منها فرق توقيت خاطئ، ثم نجلب الجهاز الحالي فوراً
@@ -759,6 +790,7 @@ async function refresh(manual = false) {
     model.readSource = readSource;
     model.grouped = !!grouped;
     model.adjusted = !!grouped && points.some(p => p.adjusted);
+    if (!state.demo && !model.adjusted && !model.stale) store.del(clockKey(d));
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -867,7 +899,10 @@ async function takeOverFromBackground() {
     store.set('flags', state.flags);
     // قد يكون الفحص في الخلفية جدّد رمز الدخول
     const s = await secure.get('session');
-    if (client === api && s && state.session) { state.session = s; api = new WatchPowerApi(s); }
+    if (client === api && s && state.session) {
+      if (Object.keys(client.session).some(k => client.session[k] !== s[k])) api = new WatchPowerApi(s);
+      state.session = s;
+    }
   } catch { /* تجاهل */ }
 }
 
@@ -1046,7 +1081,7 @@ function eta(m) {
 
 // سطر الحالة: الاتصال · الوضع · ما تفعله البطارية · متى تكتمل أو إلى متى تكفي (بساعة فعلية)
 function statusBar(m, modeText, modeCls, e, live) {
-  const parts = [`<span class="sb-conn"><i></i>${state.fromCache ? 'قراءة محفوظة' : m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
+  const parts = [`<span class="sb-conn"><i></i>${state.fromCache ? (m.adjusted ? 'تعذّر التحديث' : 'قراءة محفوظة') : m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
   if (live) parts.push(`<span>${esc(modeText)}</span>`);
   if (live && m.batW > 10) parts.push(`<span class="sb-chg">تشحن <bdi>${fmt.wShort(m.batW)}</bdi></span>`);
   else if (live && m.batW < -10) parts.push(`<span class="sb-dis">تُفرّغ <bdi>${fmt.wShort(-m.batW)}</bdi></span>`);
