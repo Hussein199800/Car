@@ -10,7 +10,7 @@ const addDays = (date, n) => {
 };
 
 // يوم مكتمل: بيانات تغطي معظم ساعاته، حتى لا يُقارن يوم ناقص بيوم كامل
-const isFull = (s) => s && s.count > 1 && s.coveredH >= 18 && s.loadKwh != null && s.pvKwh != null;
+const isFull = (s) => s && s.count > 1 && Math.min(s.loadH ?? s.coveredH, s.pvH ?? s.coveredH) >= 18 && s.loadKwh != null && s.pvKwh != null;
 
 const KEYS = ['pvKwh', 'loadKwh', 'solarChgKwh', 'gridChgKwh', 'gridLoadKwh', 'nightLoadKwh'];
 

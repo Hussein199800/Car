@@ -239,7 +239,8 @@ export class WatchPowerApi {
         try {
           history = await this.dayHistory(dev, date);
         } catch (historyError) {
-          const stage = historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
+          const stage = historyError.action === 'queryDeviceDataOneDay' ? 'سجل اليوم الكامل'
+            : historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
           const reason = historyError.desc?.match(/^ERR_[A-Z_]+/)?.[0] || 'تعذّر الاتصال';
           throw new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
         }
@@ -270,20 +271,32 @@ export class WatchPowerApi {
     const rows = [];
     for (let page = 0; page < 30; page++) {
       let r;
+      let wholeDay = false;
       try {
         r = await this.request('queryDeviceDataOneDayPaging', {
           ...this.devParams(dev), date, page, pagesize: 200, i18n: 'en_US',
         });
       } catch (e) {
         if (isNoRecord(e)) break;
-        throw e;
+        if (e.action !== 'queryDeviceDataOneDayPaging' || !/^ERR_SYSTEM_EXCEPTION\b/.test(e.desc)) throw e;
+        try {
+          r = await this.request('queryDeviceDataOneDay', {
+            ...this.devParams(dev), date, i18n: 'en_US', source: PROFILES[this.profile].source,
+          });
+        } catch (fallbackError) {
+          if (isNoRecord(fallbackError) && !rows.length) break;
+          throw fallbackError;
+        }
+        wholeDay = true;
+        titles.length = 0;
+        rows.length = 0;
       }
       const dat = r.dat || {};
       if (!titles.length) (dat.title || []).forEach((t) => titles.push(t.title));
       const batch = dat.row || [];
       batch.forEach((row) => rows.push(row.field || []));
       // بلا total نكمل حتى صفحة ناقصة؛ معه نتوقف عند بلوغه
-      if (batch.length < 200 || (dat.total != null && rows.length >= Number(dat.total))) break;
+      if (wholeDay || batch.length < 200 || (dat.total != null && rows.length >= Number(dat.total))) break;
     }
     return { titles, rows };
   }

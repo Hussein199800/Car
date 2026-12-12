@@ -34,7 +34,6 @@ data class CtlConfig(
     val gapMin: Int = 30,             // أقل مدة بين تحويلين
     val pvMarginW: Int = 100,         // فائض الألواح فوق الحمل الذي يُعدّ تغطية كاملة
     val staleMin: Int = 15,
-    val tzOffsetMs: Long = 0,
     val notify: Boolean = true,
     val device: Device? = null,
     val dryRun: Boolean = true,
@@ -60,7 +59,7 @@ data class CtlConfig(
             utcOffsetMin = o.optInt("utcOffsetMin", 180),
             low = o.optInt("low", 45), target = o.optInt("target", 65), gapMin = o.optInt("gapMin", 30),
             pvMarginW = o.optInt("pvMarginW", 100),
-            staleMin = o.optInt("staleMin", 15), tzOffsetMs = o.optLong("tzOffsetMs", 0),
+            staleMin = o.optInt("staleMin", 15),
             notify = o.optBoolean("notify", true),
             device = o.optJSONObject("device")?.let { Device(it.optString("pn"), it.optString("sn"), it.optString("devcode"), it.optString("devaddr", "1")) },
         )
@@ -110,8 +109,8 @@ data class Decision(val key: String?, val reason: String, val boundary: Long = 0
 
 object ControlEngine {
     const val MAX_ATTEMPTS = 3
-    /** قراءة متقدمة على ساعة الهاتف أكثر من هذا ليست حيّة (فرق ساعة الخادم يُصحَّح تلقائياً بتقريب ربع ساعة) */
-    const val FUTURE_TOLERANCE_MS = 20 * 60_000L
+    /** قراءة متقدمة على ساعة الهاتف أكثر من هذا ليست حيّة */
+    const val FUTURE_TOLERANCE_MS = 2 * 60_000L
     /** في وضع التجربة لا يُكرَّر تسجيل القرار نفسه قبل هذه المدة */
     const val SIM_REPEAT_MS = 2 * 3_600_000L
     const val MANUAL_PAUSE_MS = 2 * 3_600_000L
@@ -214,17 +213,26 @@ object ControlEngine {
      * لا قرار على قراءة قديمة أو ناقصة، ولا أوامر أثناء انقطاع الشبكة.
      */
     fun decideSmart(now: Long, cur: String?, snap: Snapshot?, ageMs: Long?, st: CtlState, c: CtlConfig): Pair<Decision, Int> {
-        var cover = st.coverRuns
+        var cover = 0
         fun none(r: String) = Decision(null, r) to cover
         if (snap == null || ageMs == null) return none("لا توجد قراءة من الجهاز")
         if (ageMs < -FUTURE_TOLERANCE_MS || ageMs >= c.staleMin * 60_000L) return none("آخر قراءة عمرها ${ageMs / 60_000} دقيقة؛ لا قرار على قراءة قديمة")
         val soc = snap.soc ?: return none("نسبة البطارية غير مقروءة")
         val pv = snap.pvW ?: return none("قدرة الألواح غير مقروءة")
         val load = snap.outW ?: return none("حمل البيت غير مقروء")
-        val gridOn = snap.gridV != null && snap.gridV >= 0.4 * (snap.gridRatedV ?: 230.0)
-        // نعدّ القراءة مرة واحدة: إعادة الفحص على القراءة نفسها (أو بلا وقت معروف) لا تزيد العدّاد
-        val ts = snap.tsRaw
-        if (ts != null && ts != st.coverTs) cover = if (pv >= load + c.pvMarginW) cover + 1 else 0
+        if (soc !in 0.0..100.0 || !pv.isFinite() || !load.isFinite() || pv < 0 || load < 0)
+            return none("قيم البطارية أو القدرة خارج النطاق")
+        val ts = snap.tsRaw ?: return none("وقت القراءة غير متاح")
+        if (ts < st.coverTs) return none("القراءة أقدم من آخر فحص")
+        val gridOn = snap.gridV != null && snap.gridV.isFinite() && snap.gridV >= 0.4 * (snap.gridRatedV ?: 230.0)
+        // الفحص الدوري كل 15 دقيقة تقريباً. نسمح بخمس دقائق تأخير فقط.
+        if (pv >= load + c.pvMarginW && gridOn) {
+            cover = when {
+                ts == st.coverTs -> st.coverRuns
+                st.coverTs > 0 && ts - st.coverTs <= 20 * 60_000L -> minOf(2, st.coverRuns + 1)
+                else -> 1
+            }
+        }
         if (now < st.pauseUntil) return none("موقوفة بعد تدخّل يدوي حتى ${hhmm(st.pauseUntil, c)}")
         if (!gridOn) return none("الشبكة مقطوعة؛ يتصرف الإنفرتر بحمايته")
         if (cur == null) return none("تعذّرت قراءة الوضع الحالي")
@@ -290,7 +298,9 @@ object ControlRunner {
             "smart" -> {
                 val snap = try { api.snapshot() } catch (e: Exception) { null }
                 val (d, cover) = ControlEngine.decideSmart(now, cur, snap?.first, snap?.second, st, c)
-                st = st.copy(coverRuns = cover, coverTs = snap?.first?.tsRaw ?: st.coverTs)
+                val ts = snap?.first?.tsRaw
+                val validTime = snap != null && snap.second in -ControlEngine.FUTURE_TOLERANCE_MS until c.staleMin * 60_000L
+                st = st.copy(coverRuns = cover, coverTs = if (validTime && ts != null) maxOf(ts, st.coverTs) else st.coverTs)
                 reading = snap?.first
                 d
             }

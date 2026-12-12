@@ -785,3 +785,27 @@ test('الفجوة وغياب القياس لا يتحولان إلى صفر، �
   assert.equal(totals([gap, missing]).pv, null);
   assert.equal(totals([zero, missing]).pv, 0);
 });
+
+test('نسبة البطارية غير الصالحة لا تتحول إلى إنذار أو تقدير مدة', () => {
+  assert.equal(normalize(device(1, { 'Battery Discharge Current': '-' })).batW, null);
+  for (const v of ['110', '-3']) assert.equal(normalize(device(1, { 'Battery Capacity': v })).soc, null);
+  assert.equal(normalize(device(1, { 'Battery Capacity': '0', 'Battery Voltage': '-' })).soc, null);
+  assert.equal(normalize(device(1, { 'Battery Capacity': '0' })).soc, 0);
+});
+
+test('الاستقلالية موزونة ولا نعتمد تغطية الألواح للحمل المفقود', () => {
+  const days = [1, 9].map((loadKwh, i) => ({ date: '2026-01-0' + (i+1), count: 97, coveredH: 24, loadKwh, independence: i ? 0 : 100 }));
+  assert.equal(analyze(days, { todayKey: '2026-01-03' }).independence, 10);
+  const rows = Array.from({length: 97}, (_, i) => ({ts: 1+i*900000, pvW: 1000, outW: i<=48 ? 1000 : null, mode:'Battery Mode', batW: 0}));
+  const day = summarize('2026-01-01', rows, 'server');
+  assert.equal(day.loadH, 12);
+  assert.equal(day.pvH, 24);
+  assert.equal(day.independence, null);
+  assert.equal(analyze([day], { todayKey:'2026-01-03' }).days, 0);
+});
+
+test('النسبة تقارن الأيام المتقابلة المكتملة لنفس القياس', async () => {
+  const {pairedChange} = await import('../../src/trend.js');
+  const d = (loadKwh, loadH, date = '2026-01-01') => ({loadKwh, loadH, date});
+  assert.equal(pairedChange([d(5,24),d(60,12),d(4,20,'2026-01-10')], [d(4,24),d(30,24),d(7,24)], 'load', 'down', '2026-01-10').pct, 25);
+});

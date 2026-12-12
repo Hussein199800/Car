@@ -175,6 +175,38 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      let recovered = false;
+      const page = await newPage(browser, {
+        storage: { ['last.' + DEVICE.sn]: { points: points(Date.now() - 389 * 60000), at: Date.now() - 389 * 60000 } },
+        api: (action) => {
+          if (recovered) return lastData(2)(action);
+          if (action.startsWith('queryDevice')) return { err: 1, desc: 'ERR_SYSTEM_EXCEPTION' };
+        },
+      });
+      await page.waitForSelector('.banner.warn details');
+      check('عند فشل قراءة الخادم لا تُعرض العينة المحفوظة كدليل على انقطاع الإنفرتر',
+        (await text(page, '.dev-sub')).includes('محفوظة') && !(await text(page, '#view')).includes('غير متصل') &&
+        !(await page.$('.flow-line')) && (await text(page, '.banner.warn details')).includes('سجل اليوم الكامل'));
+      recovered = true;
+      await page.click('#refreshBtn');
+      await page.waitForSelector('.dev .dot.on');
+      check('بعد نجاح التحديث يعود المشهد الحي وتختفي رسالة الفشل', !(await page.$('.banner.warn details')) && !!(await page.$('.flow-line')));
+      await page.context().close();
+    }
+
+    {
+      const page = await newPage(browser, {
+        prefs: { batteryAh: 200 },
+        storage: { ['last.' + DEVICE.sn]: { points: points(Date.now() - 60000), at: Date.now() } },
+        api: () => ({ err: 1, desc: 'ERR_SYSTEM_EXCEPTION' }),
+      });
+      await page.waitForSelector('.banner.warn details');
+      check('القراءة المحفوظة الحديثة لا تعرض مدة حية عند تعذر التحديث',
+        (await text(page, '.bat-eta')).includes('غير متاح') && !(await page.$('.flow-line')));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });
@@ -224,15 +256,25 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, {
+        storage: { devPollSec: 5, ['tz.' + DEVICE.sn]: 3600000 },
+        api: (a, _p, n) => a === 'queryDeviceLastData' ? { err: 0, dat: points(Date.now() - (n === 1 ? 65 : 60) * 60000) } : null,
+      });
+      await page.waitForSelector('.flow-card');
+      await page.waitForTimeout(5800);
+      check('تقدّم السجل المتأخر لا يجعله حيّاً', await page.evaluate(() => window.__state.fetchCount >= 2 && window.__state.model.stale && window.__state.model.age >= 59 * 60000));
+      await page.context().close();
+    }
     // 5) فرق توقيت: الخادم متأخر 3 ساعات والقراءات تتجدد
     {
       const page = await newPage(browser, {
-        storage: { devPollSec: 10 },
+        storage: { devPollSec: 10, ['stationUtc.' + DEVICE.sn]: -new Date().getTimezoneOffset() - 180 },
         api: (a, _p, n) => (a === 'queryDeviceLastData' ? { err: 0, dat: points(Date.now() - 180 * 60000 - 60000 + n * 20000) } : null),
       });
       await page.waitForSelector('.flow-card');
       await page.waitForTimeout(11500);
-      check('اكتشاف فرق التوقيت تلقائياً', (await text(page, '.dev-sub')).includes('آخر قراءة') && !(await page.$('.banner.off')));
+      check('تطبيق توقيت المحطة المحفوظ', (await text(page, '.dev-sub')).includes('آخر قراءة') && !(await page.$('.banner.off')));
       const offline = await page.evaluate(() => JSON.parse(localStorage.getItem('taqati.log') || '[]').filter((e) => e.cat === 'conn').length);
       check('لا تنبيه انقطاع كاذب بسبب التوقيت', offline === 0);
       await page.context().close();

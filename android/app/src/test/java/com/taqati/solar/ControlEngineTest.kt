@@ -74,6 +74,25 @@ class ControlEngineTest {
         assertNull(ControlEngine.decideSchedule(syria("2026-11-14", 18, 0), "Weird", CtlState(), c).key)
     }
 
+    @Test
+    fun coverageNeedsOrderedNearbyValidSamples() {
+        val c = cfg(mode = "smart").copy(low = 45, target = 65)
+        val last = CtlState(coverRuns = 1, coverTs = 5000L)
+        fun check(s: Snapshot?, age: Long = 0L, expected: Int = 0) {
+            val (decision, runs) = ControlEngine.decideSmart(90_000_000L, "0", s, age, last, c)
+            assertNull(decision.key)
+            assertEquals(expected, runs)
+        }
+        val good = snap(50.0, 900.0, 500.0, ts = 6000L)
+        check(null)
+        check(good.copy(tsRaw = 4000L))
+        check(good.copy(tsRaw = 7_205_000L), expected = 1)
+        check(good.copy(soc = 110.0))
+        check(good.copy(outW = null))
+        check(good, 15 * 60_000L)
+        check(good, -121_000L)
+    }
+
     private fun snap(soc: Double, pv: Double, load: Double, gridV: Double = 230.0, ts: Long = 1_000L) =
         Snapshot(ts, soc, gridV, 230.0, null, load, null, "Battery Mode", null, pvW = pv)
 

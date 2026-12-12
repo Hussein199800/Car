@@ -39,6 +39,9 @@ class MonitorPlugin : Plugin() {
     fun configure(call: PluginCall) {
         val config = call.getObject("config") ?: return call.reject("config مطلوب")
         val p = MonitorStore.prefs(context).edit().putString(MonitorStore.CONFIG, config.toString())
+        if (config.has("stationUtcMin") && config.optString("sn").isNotEmpty()) {
+            p.putInt("stationUtc." + config.optString("sn"), config.optInt("stationUtcMin"))
+        }
         call.getObject("flags")?.let { p.putString(MonitorStore.FLAGS, it.toString()) }
         p.apply()
         MonitorWorker.ensureChannel(context)

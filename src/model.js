@@ -37,6 +37,7 @@ export function extract(map) {
   const ts = parseTs(find(/^timestamp$/, /^time$/, /^date$/));
   const pv1W = n(/^pv1 charging power/, /^pv1 .*power/, /^pv charging power/, /^pv input power/);
   const pv2W = n(/^pv2 charging power/, /^pv2 .*power/);
+  const soc = n(/^battery capacity/, /^soc$/, /state of charge/);
   const batV = n(/^battery voltage$/);
   const chgA = n(/^battery charging current/);
   const disA = n(/^battery discharg.* current/);
@@ -66,8 +67,8 @@ export function extract(map) {
     gridHz: n(/^grid frequency/, /^ac input frequency/),
     feedW: n(/^solar feed to grid power/),
     batV, chgA, disA,
-    batW: batV !== null && (chgA !== null || disA !== null) ? Math.round(batV * ((chgA || 0) - (disA || 0))) : null,
-    soc: n(/^battery capacity/, /^soc$/, /state of charge/),
+    batW: batV > 5 && ((chgA !== null && disA !== null) || chgA > 0 || disA > 0) ? Math.round(batV * ((chgA || 0) - (disA || 0))) : null,
+    soc: soc >= 0 && soc <= 100 && (soc !== 0 || batV > 5) ? soc : null,
     outV: n(/^ac output voltage/, /^ac1 output voltage/, /^output voltage/),
     outHz: n(/^ac output frequency/, /^ac1 output frequency/, /^output frequency/),
     outW: n(/^ac output active power/, /^ac1 output active power/, /^output active power/),
@@ -111,7 +112,7 @@ export function groupOf(title) {
   return 'live';
 }
 
-// offsetMs: فرق الساعة بين وقت الخادم وهاتف المستخدم (يُكتشف تلقائياً في main.js)
+// offsetMs: فرق الساعة بين وقت الخادم وهاتف المستخدم (بحسب توقيت المحطة)
 export function normalize(points, staleMin = 15, offsetMs = 0) {
   const map = toMap(points);
   const x = extract(map);
@@ -215,8 +216,8 @@ export const fmt = {
 };
 
 // صلاحية القراءة: بلا وقت، أو أقدم من المدة المحددة، أو متقدمة على ساعة الهاتف أكثر مما يفسّره
-// فرق ساعة الخادم (نسمح بـ20 دقيقة لأن تصحيح الفرق التلقائي يقرّب لربع ساعة) = ليست حيّة
-export const FUTURE_TOLERANCE_MS = 20 * 60000;
+// انحراف بسيط في الساعة = ليست حيّة
+export const FUTURE_TOLERANCE_MS = 2 * 60000;
 export function validity(ts, staleMin = 15, now = Date.now()) {
   const age = Number.isFinite(ts) ? now - ts : null;
   return { age, stale: age === null || age < -FUTURE_TOLERANCE_MS || age >= staleMin * 60000 };

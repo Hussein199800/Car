@@ -33,8 +33,17 @@ object SecureStore {
         return gen.generateKey()
     }
 
+    // القراءة والمقارنة والحفظ تحت القفل نفسه المستخدم عند الخروج أو استبدال الحساب.
+    @Synchronized
+    fun renewIfCurrent(ctx: Context, expected: String, renewed: String): Boolean {
+        if (get(ctx, "session") != expected) return false
+        put(ctx, "session", renewed)
+        return true
+    }
+
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    @Synchronized
     fun put(ctx: Context, name: String, value: String?) {
         if (value == null) {
             remove(ctx, name)
@@ -47,6 +56,7 @@ object SecureStore {
         prefs(ctx).edit().putString(name, packed).apply()
     }
 
+    @Synchronized
     fun get(ctx: Context, name: String): String? {
         val packed = prefs(ctx).getString(name, null) ?: return null
         return try {
@@ -61,6 +71,7 @@ object SecureStore {
         }
     }
 
+    @Synchronized
     fun remove(ctx: Context, name: String) {
         prefs(ctx).edit().remove(name).apply()
     }

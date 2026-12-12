@@ -39,23 +39,31 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
         val dev = cfgObj.optJSONObject("device")?.let {
             Device(it.optString("pn"), it.optString("sn"), it.optString("devcode"), it.optString("devaddr", "1"))
         } ?: return Result.success()
-        val session = Session.fromJson(SecureStore.get(ctx, "session")) ?: return Result.success()
+        var original = SecureStore.get(ctx, "session") ?: return Result.success()
+        val session = Session.fromJson(original) ?: return Result.success()
 
         val client = WatchPowerClient(session)
         val points = try {
             client.lastData(dev)
         } catch (e: Exception) {
+            if (SecureStore.get(ctx, "session") != original || MainActivity.inForeground ||
+                prefs.getString(MonitorStore.CONFIG, null) != cfgJson) return Result.success()
             // نسجّل تعذّر الاتصال مرة واحدة بعد 3 محاولات فاشلة متتالية، ولا نكرّر المحاولة فوراً حتى لا نستنزف البطارية
             WidgetState.fromJson(prefs.getString("widget", null))?.let {
-                TaqatiWidget.push(ctx, it.revalidated(System.currentTimeMillis(), cfg.staleMin))
+                TaqatiWidget.push(ctx, it.copy(stale = true))
             }
             val fails = prefs.getInt(MonitorStore.FAILS, 0) + 1
             prefs.edit().putInt(MonitorStore.FAILS, fails).apply()
             if (fails == 3) MonitorStore.queue(ctx, emptyList(), listOf(Event("تعذّر الاتصال بالخادم", e.message ?: "", "comm")), dev.sn)
             return Result.success()
         } finally {
-            if (client.sessionChanged) SecureStore.put(ctx, "session", client.session.toJson())
+            if (client.sessionChanged) {
+                val renewed = client.session.toJson()
+                if (SecureStore.renewIfCurrent(ctx, original, renewed)) original = renewed
+            }
         }
+        if (SecureStore.get(ctx, "session") != original || MainActivity.inForeground ||
+            prefs.getString(MonitorStore.CONFIG, null) != cfgJson) return Result.success()
         prefs.edit().putInt(MonitorStore.FAILS, 0).apply()
         if (points.isEmpty()) return Result.success()
 
@@ -96,6 +104,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
             }
         }
 
+        private val nextNotification = java.util.concurrent.atomic.AtomicInteger((System.currentTimeMillis() % 1_000_000_000L).toInt())
         fun notify(ctx: Context, title: String, body: String) {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -114,7 +123,7 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
-            NotificationManagerCompat.from(ctx).notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), n)
+            NotificationManagerCompat.from(ctx).notify("taqati-monitor", nextNotification.incrementAndGet(), n)
         }
     }
 }

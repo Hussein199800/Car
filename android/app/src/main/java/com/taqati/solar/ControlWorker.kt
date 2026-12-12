@@ -33,20 +33,26 @@ class ControlWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
             val cfgJson = p.getString(ControlStore.CONFIG, null) ?: return Result.success()
             val cfg = CtlConfig.fromJson(JSONObject(cfgJson))
             if (cfg.mode == "manual" || !cfg.valid) return Result.success()
-            val session = Session.fromJson(SecureStore.get(ctx, "session")) ?: return Result.success()
+            var original = SecureStore.get(ctx, "session") ?: return Result.success()
+            val session = Session.fromJson(original) ?: return Result.success()
             val client = WatchPowerClient(session)
             val dev = cfg.device!!
+            fun stationUtc() = MonitorStore.prefs(ctx).getInt("stationUtc." + dev.sn,
+                JSONObject(cfgJson).optInt("stationUtcMin", Int.MIN_VALUE))
+            val zone = stationUtc()
+            val offset = stationOffsetMs(zone)
             val api = object : CtlApi {
                 override fun readMode(): String? = ControlStore.match(client.ctrlValue(dev, cfg.fieldId), cfg)
                 override fun send(key: String) { client.setCtrl(dev, cfg.fieldId, key) }
                 // الإعداد يُقرأ من جديد: إن حُفظ إعداد آخر أو أُوقف التحكم أو خرج المستخدم أثناء الفحص فلا أمر
                 override fun stillAllowed(): Boolean =
-                    ControlStore.prefs(ctx).getString(ControlStore.CONFIG, null) == cfgJson && SecureStore.get(ctx, "session") != null
+                    ControlStore.prefs(ctx).getString(ControlStore.CONFIG, null) == cfgJson && SecureStore.get(ctx, "session") == original && stationUtc() == zone
                 override fun snapshot(): Pair<Snapshot, Long>? {
+                    if (zone !in -720..840) return null // بعد الترقية ننتظر أول مزامنة لتوقيت المحطة
                     val points = client.lastData(dev)
                     if (points.isEmpty()) return null
                     val snap = AlertEvaluator.snapshot(points)
-                    val ts = snap.tsRaw?.plus(cfg.tzOffsetMs) ?: return null
+                    val ts = snap.tsRaw?.plus(offset) ?: return null
                     return snap to (System.currentTimeMillis() - ts)
                 }
             }
@@ -54,10 +60,13 @@ class ControlWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
             val res = try {
                 ControlRunner.run(System.currentTimeMillis(), cfg, st, api, clock = System::currentTimeMillis)
             } finally {
-                if (client.sessionChanged) SecureStore.put(ctx, "session", client.session.toJson())
+                if (client.sessionChanged) {
+                    val renewed = client.session.toJson()
+                    if (SecureStore.renewIfCurrent(ctx, original, renewed)) original = renewed
+                }
             }
             // إعداد جديد حُفظ أثناء الفحص: حالته بدأت من جديد، فلا نكتب فوقها نتيجة إعداد قديم
-            if (p.getString(ControlStore.CONFIG, null) != cfgJson) return Result.success()
+            if (!api.stillAllowed()) return Result.success()
             p.edit().putString(ControlStore.STATE, res.state.toJson().toString()).apply()
             if (cfg.mode == "smart") {
                 val r = res.reading
@@ -66,7 +75,7 @@ class ControlWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
                     .put("trial", cfg.dryRun).put("reason", res.decision.reason)
                     .put("to", res.to?.let { ControlEngine.labelOf(it, cfg) } ?: JSONObject.NULL)
                     .put("soc", num(r?.soc)).put("pvW", num(r?.pvW)).put("loadW", num(r?.outW))
-                    .put("readingAt", r?.tsRaw?.plus(cfg.tzOffsetMs) ?: JSONObject.NULL))
+                    .put("readingAt", r?.tsRaw?.plus(offset) ?: JSONObject.NULL))
             }
             if (res.status != "none") {
                 val entry = JSONObject().put("at", System.currentTimeMillis()).put("by", cfg.mode)

@@ -11,7 +11,7 @@ import {
   LinearScale, CategoryScale, Filler, Tooltip, Legend,
 } from 'chart.js';
 import { WatchPowerApi, ApiError, errorAr } from './api.js';
-import { normalize, rowsToSamples, fmt, latinDigits, LOC, countAr, DAY, parseTs, setClock12, revalidate, gridPresent } from './model.js';
+import { normalize, rowsToSamples, fmt, latinDigits, LOC, countAr, DAY, parseTs, setClock12, revalidate, FUTURE_TOLERANCE_MS, gridPresent } from './model.js';
 import { trTitle, trValue, trUnit, isEmptyVal, warnAr } from './i18n.js';
 import {
   store, SUMMARY_V, today, addDays, dayKey, shiftToDay, recordSample, localDay, summarize, totals, cachedSummary, cacheSummary, toCsv, shareFile,
@@ -31,7 +31,7 @@ import { costOf, costText, fmtMoney } from './money.js';
 import { buildPdf } from './pdf.js';
 import { analyzeTwoWeeks, rememberForecast, accuracy, gridMeter } from './forecast.js';
 import { CATS, catOf, levelOf, toEvents, migrateLog, addEvents } from './log.js';
-import { trendDates, change } from './trend.js';
+import { trendDates, pairedChange } from './trend.js';
 import { settingInfo, optionAr, hintRange } from './settings-info.js';
 import { viewCalc, bindCalc, defaultsCalc } from './calc.js';
 import { TIP_SECTIONS, smartTips, tipOfDay } from './tips.js';
@@ -47,7 +47,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.4';
+const VERSION = '4.0.5';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -335,22 +335,26 @@ function resetAlertState() {
   state.fetchCount = 0;
 }
 
-function logout() {
+async function logout() {
   stopPolling();
   resetAlertState();
-  state.lastTs = {};
+  state.fromCache = false;
+  state.netError = null;
   ['devices', 'devSn', 'demo'].forEach(store.del);
-  secure.del('session');
-  monitor.configure({ enabled: false }).catch(() => {});
+  const removal = secure.del('session');
+  const stopped = monitor.configure({ enabled: false });
   // لا يبقى عامل في الخلفية يرسل أوامر بجلسة خرج منها المستخدم
-  control.configure({ mode: 'manual' }).catch(() => {});
+  const manual = control.configure({ mode: 'manual' });
   monitor.widget({ clear: true }).catch(() => {});
   state.widgetTs = null;
   state.ctl = null;
   Object.assign(state, { session: null, demo: false, devices: [], model: null, fields: null, tab: 'home', page: null, plant: undefined, collector: undefined });
-  state.rep = { ...state.rep, day: null, week: null, month: null, adv: null };
+  state.rep = { dayDate: today(), weekOff: 0, monthOff: 0 };
   api = new WatchPowerApi();
+  $('#view')?.replaceChildren();
+  const results = await Promise.allSettled([removal, stopped, manual]);
   renderLogin();
+  if (results.some((r) => r.status === 'rejected')) toast('تعذّر تأكيد حذف الجلسة وإيقاف المراقبة، تحقّق من إعدادات التطبيق', 'bad');
 }
 
 // ================= الهيكل والتنقل =================
@@ -457,9 +461,10 @@ function openTour() {
 
 // ما الجديد في هذا الإصدار: يظهر مرة واحدة بعد التحديث
 const WHATS_NEW = [
-  'تستخدم طلبات القراءة بيانات الجلسة نفسها عند التوقيع والإرسال، حتى أثناء تجديدها.',
-  'عند رفض توقيع طلب آخر قراءة، يحاول التطبيق جلب السجل.',
-  'إذا تعذّرت المحاولتان، تُظهر الشاشة نتيجة طلب القراءة ونتيجة طلب السجل.',
+  'عند فشل التحديث تظهر آخر قراءة محفوظة ووقتها مع زر لتفاصيل الخطأ، وتبقى حالة الاتصال غير مؤكدة.',
+  'عند تعذّر تحميل صفحات السجل بخطأ من الخادم، يطلب التطبيق سجل اليوم كاملاً.',
+  'تستخدم الرئيسية أحدث عيّنة مؤرّخة من السجل المتاح، وتستفيد التقارير من طريقة القراءة نفسها.',
+  'إذا رفض الخادم الطلب الجديد أيضاً، يظهر رمز الخطأ بجانب «سجل اليوم الكامل».',
 ];
 function openWhatsNew() {
   store.set('seenVersion', VERSION);
@@ -505,9 +510,10 @@ function connState() {
   const m = state.model;
   if (state.demo) return { cls: 'demo', text: 'وضع تجريبي' };
   if (!m) return state.netError ? { cls: 'off', text: state.netError } : { cls: '', text: 'جارٍ التحميل…' };
+  if (m.age < -FUTURE_TOLERANCE_MS) return { cls: 'warn', text: 'تحقّق من توقيت المحطة' };
+  if (state.netError || state.fromCache) return { cls: 'warn', text: m.ts ? `قراءة محفوظة · ${fmt.ago(m.age)}` : 'قراءة محفوظة' };
   if (m.historical) return { cls: 'warn', text: `آخر قراءة من السجل · ${fmt.ago(m.age)}` };
   if (m.stale) return { cls: 'off', text: `الإنفرتر غير متصل · آخر قراءة ${fmt.ago(m.age)}` };
-  if (state.netError) return { cls: 'warn', text: 'لا يوجد اتصال · بيانات محفوظة' };
   return { cls: 'on', text: m.ts ? `آخر قراءة ${fmt.time(m.ts)} · ${fmt.ago(m.age)}` : 'متصل' };
 }
 
@@ -555,6 +561,9 @@ function switchDevice(snv) {
   state.devSn = snv;
   store.set('devSn', snv);
   state.model = null;
+  state.fromCache = false;
+  state.netError = null;
+  state.fails = 0;
   state.fields = null;
   state.plant = undefined;
   state.collector = undefined;
@@ -562,7 +571,7 @@ function switchDevice(snv) {
   state.widgetTs = null;
   monitor.widget({ clear: true }).catch(() => {});
   resetAlertState();
-  state.rep = { ...state.rep, day: null, week: null, month: null, adv: null, year: null, srv: null };
+  state.rep = { dayDate: today(), weekOff: 0, monthOff: 0 };
   loadCache();
   refresh();
   render();
@@ -573,13 +582,17 @@ function switchDevice(snv) {
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
+  if (m && (state.netError || state.fromCache)) {
+    const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
+    const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
+    const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
+    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}</div></div>`;
+  }
+  if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
   if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
     return `<div class="banner off">${icons.offline}<span><b>الإنفرتر غير متصل بالخادم</b>آخر قراءة وصلت ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}). القيم المعروضة قديمة وقد يكون الإنفرتر مطفأً أو مفصولاً.</span></div>`;
-  }
-  if (state.netError && m) {
-    return `<div class="banner warn">${icons.offline}<span><b>تعذّر الاتصال بالخادم</b>تُعرض آخر بيانات محفوظة على الهاتف (جُلبت ${esc(fmt.ago(Date.now() - state.fetchedAt))}).</span></div>`;
   }
   if (m && !m.ts) return `<div class="banner warn">${icons.info}<span>الجهاز لا يرسل وقت القراءة، لذا لا يمكن التأكد من أن البيانات حيّة.</span></div>`;
   return '';
@@ -593,8 +606,12 @@ const PAGE_TITLES = {
   settings: 'الإعدادات', calc: 'حاسبة الأحمال', about: 'حول التطبيق',
 };
 
+function currentReading() {
+  const m = revalidate(state.model, state.prefs.staleMin);
+  return m && state.fromCache ? { ...m, stale: true } : m;
+}
 function render() {
-  state.model = revalidate(state.model, state.prefs.staleMin);
+  state.model = currentReading();
   if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
   charts.splice(0).forEach((c) => c.destroy());
   renderHeader();
@@ -630,37 +647,21 @@ AFTER.calc = () => {
 };
 
 // ================= جلب البيانات =================
-// ===== فرق التوقيت بين الخادم والهاتف =====
-// بعض الخوادم ترسل وقت القراءة بتوقيت مختلف عن توقيت الهاتف. عندما نرى قراءة جديدة
-// تصل أثناء المتابعة نعرف أن عمرها الحقيقي دقائق قليلة، فنستنتج الفرق مقرّباً لربع ساعة.
-const Q = 15 * 60000;
-const tzOffset = () => store.get('tz.' + sn(), 0);
-function learnOffset(ts) {
-  if (!ts) return;
-  const key = 'tz.' + sn();
-  const prev = state.lastTs?.[sn()];
-  const raw = Date.now() - ts;
-  const guess = Math.round(raw / Q) * Q;
-  const adopt = (v) => { store.set(key, v); store.del('tzp.' + sn()); };
-  // قراءة من المستقبل مستحيلة، فهذا فرق توقيت مؤكد
-  if (raw < -Q) adopt(guess);
-  // قراءة أحدث وصلت للتو: عمرها الحقيقي صغير، والباقي فرق توقيت.
-  // قد ترفع وحدة الواي فاي قراءات مخزّنة متأخرة، لذا لا نعتمد فرقاً جديداً إلا إذا تكرّر مرتين
-  else if (prev && ts > prev) {
-    const v = Math.abs(guess) >= 2 * Q ? guess : 0;
-    const wholeHour = Math.abs(raw - Math.round(raw / 36e5) * 36e5) <= 7 * 60000;
-    if (v === tzOffset()) store.del('tzp.' + sn());
-    // الصفر يُعتمد فوراً، فأي فرق خاطئ يُصحَّح تلقائياً مع القراءة المنتظمة التالية
-    else if (v === 0 || (wholeHour && v % 36e5 === 0) || store.get('tzp.' + sn(), null) === v) adopt(v);
-    else store.set('tzp.' + sn(), v);
-  }
-  state.lastTs = { ...(state.lastTs || {}), [sn()]: ts };
+// نثبت إزاحة المحطة لكل جهاز. وصول سجل مؤجل لا يثبت اختلاف المنطقة الزمنية.
+function stationUtc(id = sn()) {
+  const key = 'stationUtc.' + id;
+  const saved = store.get(key, null);
+  if (Number.isInteger(saved) && saved >= -720 && saved <= 840) return saved;
+  const local = -new Date().getTimezoneOffset();
+  if (id !== 'none' && !state.demo) store.set(key, local);
+  return local;
 }
+const tzOffset = (id = sn()) => state.demo ? 0 : (-new Date().getTimezoneOffset() - stationUtc(id)) * 60000;
 
 function loadCache() {
   const c = store.get('last.' + sn(), null);
   if (c && !state.model) {
-    state.model = normalize(c.points, state.prefs.staleMin, tzOffset());
+    state.model = { ...normalize(c.points, state.prefs.staleMin, tzOffset()), stale: true };
     state.model.historical = !!c.historical;
     state.fetchedAt = c.at;
     state.fromCache = true;
@@ -677,6 +678,7 @@ function pushWidget(m) {
 
 async function refresh(manual = false) {
   const d = device();
+  const client = api;
   if (!d || state.loading) return;
   state.loading = true;
   renderHeader();
@@ -687,13 +689,9 @@ async function refresh(manual = false) {
       : await api.dashboardReading(d, [serverDay, addDays(serverDay, -1)]);
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
     // ولا يُستنتج منها فرق توقيت خاطئ، ثم نجلب الجهاز الحالي فوراً
-    if (sn() !== d.sn) { state.switched = true; return; }
+    if (client !== api || sn() !== d.sn) { state.switched = true; return; }
     if (!points.length) throw new ApiError('الجهاز لم يرسل أي بيانات بعد');
-    let model = normalize(points, state.prefs.staleMin, tzOffset());
-    if (!state.demo && !historical) {
-      learnOffset(model.rawTs);
-      model = normalize(points, state.prefs.staleMin, tzOffset());
-    }
+    const model = normalize(points, state.prefs.staleMin, tzOffset());
     model.historical = historical;
     state.model = model;
     state.fetchedAt = Date.now();
@@ -715,15 +713,16 @@ async function refresh(manual = false) {
     if (manual && historical) toast('تم جلب آخر قراءة متاحة من السجل');
     else if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
   } catch (err) {
-    if (sn() !== d.sn) { state.switched = true; return; }
+    if (client !== api || sn() !== d.sn) { state.switched = true; return; }
     state.fails++;
     state.netError = err.message;
+    state.fromCache = !!state.model;
     // القراءة تفقد صلاحيتها مع الوقت حتى لو فشل الاتصال، لكن لا ننبّه «الإنفرتر غير متصل»:
     // الذي انقطع قد يكون إنترنت الهاتف لا الإنفرتر. التنبيه يأتي من أول اتصال ناجح بلا قراءة جديدة
-    state.model = revalidate(state.model, state.prefs.staleMin);
+    state.model = currentReading();
     if (state.model) pushWidget(state.model);
-    if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر الاتصال بالخادم', err.message);
-    if (manual) toast(err.message, 'bad');
+    if (state.fails === 3) logEvent('conn', 'warn', 'تعذّر تحديث القراءات', err.message);
+    if (manual && !state.model) toast(err.message, 'bad');
   } finally {
     state.loading = false;
     if (state.switched) {
@@ -731,7 +730,7 @@ async function refresh(manual = false) {
       if (device() && (state.session || state.demo)) refresh(manual);
       return;
     }
-    if (state.model) state.model = revalidate(state.model, state.prefs.staleMin);
+    if (state.model) state.model = currentReading();
     // نعيد الرسم فقط للصفحات التي تعرض القراءة الحية حتى لا تُفقد حالة الصفحات الأخرى
     if (state.tab === 'home' || (state.tab === 'reports' && state.page === 'advisor')) render();
     else renderHeader();
@@ -747,7 +746,7 @@ function startPolling() {
   pollTimer = setInterval(() => refresh(), pollMs());
   validityTimer = setInterval(() => {
     const was = state.model?.stale;
-    state.model = revalidate(state.model, state.prefs.staleMin);
+    state.model = currentReading();
     if (!state.model || was === state.model.stale) return;
     pushWidget(state.model);
     // نعيد رسم صفحات القراءة الحية فقط، حتى لا تُغلق لوحة المفاتيح في صفحة يكتب فيها المستخدم
@@ -769,7 +768,7 @@ function monitorConfig() {
   return {
     enabled: !!(p.bgMonitor && state.session && d && !state.demo),
     sn: d?.sn || '', device: d ? { pn: d.pn, sn: d.sn, devcode: String(d.devcode), devaddr: String(d.devaddr ?? 1) } : null,
-    staleMin: p.staleMin, tzOffsetMs: tzOffset(), lowSoc: p.lowSoc, overloadPct: p.overloadPct,
+    staleMin: p.staleMin, stationUtcMin: stationUtc(), lowSoc: p.lowSoc, overloadPct: p.overloadPct,
     alertGrid: p.alertGrid, alertOffline: p.alertOffline, alertFull: p.alertFull, notify: p.notify,
     alertTemp: p.alertTemp, tempBat: p.tempBat, tempInv: p.tempInv,
   };
@@ -778,8 +777,10 @@ const syncMonitor = () => (isNative ? monitor.configure(monitorConfig(), state.f
 
 async function takeOverFromBackground() {
   if (!isNative || state.demo) return;
+  const client = api;
   try {
     const r = await monitor.takeOver();
+    if (client !== api) return;
     // رسائل الخادم في الخلفية تصل برموزها الإنجليزية (ERR_...)، فنترجمها بنفس جدول الواجهة
     const faults = (r.faults || []).map((f) => (f.kind === 'comm' ? { ...f, body: errorAr(f.body) } : f));
     // Kotlin يرسل التنبيه والحدث منفصلين، فيوحّدهما toEvents حتى لا يظهر الحدث مرتين
@@ -792,15 +793,16 @@ async function takeOverFromBackground() {
     store.set('flags', state.flags);
     // قد يكون الفحص في الخلفية جدّد رمز الدخول
     const s = await secure.get('session');
-    if (s) { state.session = s; api = new WatchPowerApi(s); }
+    if (client === api && s && state.session) { state.session = s; api = new WatchPowerApi(s); }
   } catch { /* تجاهل */ }
 }
 
 // ================= التنبيهات والأعطال =================
+let notificationId = Date.now() % 1000000000;
 async function notify(title, body) {
   if (!state.prefs.notify || !Capacitor.isNativePlatform()) return;
   try {
-    await LocalNotifications.schedule({ notifications: [{ id: Math.floor(Date.now() % 2e9), title, body }] });
+    await LocalNotifications.schedule({ notifications: [{ id: ++notificationId, title, body }] });
   } catch { /* تجاهل */ }
 }
 
@@ -825,7 +827,8 @@ function checkAlerts(m) {
   if (state.demo) return;
   const p = state.prefs;
   // لا نُعلن الانقطاع من أول قراءة في الجلسة: قد يكون فرق توقيت لم يُكتشف بعد
-  const first = state.fetchCount <= 1 || store.get('tzp.' + sn(), null) !== null;
+  const first = state.fetchCount <= 1;
+  if (!m.ts || m.age < -FUTURE_TOLERANCE_MS) return;
   if (m.stale && state.flags.offline !== true) {
     if (first) state.flags.offline = 'silent';
     else {
@@ -952,14 +955,15 @@ async function loadCollector(force = false) {
 function eta(m) {
   const p = state.prefs;
   if (!p.batteryAh) return { known: false, text: 'أدخل سعة البطارية لحساب المدة', sub: '' };
-  if (m.stale || m.soc === null || m.batW === null) return { known: false, text: 'غير متاح حالياً', sub: '' };
+  if (state.fromCache || m.stale || m.soc === null || m.batW === null) return { known: false, text: 'غير متاح حالياً', sub: '' };
   const nominal = nominalV(m);
   const wh = p.batteryAh * nominal;
   if (m.batW < -10) {
     const usable = Math.max(0, (m.soc - p.cutoffSoc) / 100) * wh;
-    return { known: true, hours: usable / -m.batW, text: 'تكفي لمدة ' + fmt.hours(usable / -m.batW), sub: `حتى ${p.cutoffSoc}% بمعدل السحب الحالي` };
+    return { known: true, hours: usable / -m.batW, text: usable === 0 ? 'بلغت حد التفريغ' : 'تكفي لمدة ' + fmt.hours(usable / -m.batW), sub: `حتى ${p.cutoffSoc}% بمعدل السحب الحالي` };
   }
   if (m.batW > 10) {
+    if (m.soc === 100) return { known: true, text: 'البطارية ممتلئة', sub: '' };
     const hrs = (Math.max(0, 100 - m.soc) / 100) * wh / m.batW;
     return { known: true, hours: hrs, text: 'يكتمل الشحن خلال ' + fmt.hours(hrs), sub: `نحو الساعة ${fmt.time(Date.now() + hrs * 36e5)} بمعدل الشحن الحالي` };
   }
@@ -968,7 +972,7 @@ function eta(m) {
 
 // سطر الحالة: الاتصال · الوضع · ما تفعله البطارية · متى تكتمل أو إلى متى تكفي (بساعة فعلية)
 function statusBar(m, modeText, modeCls, e, live) {
-  const parts = [`<span class="sb-conn"><i></i>${m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
+  const parts = [`<span class="sb-conn"><i></i>${state.fromCache ? 'قراءة محفوظة' : m.historical ? 'قراءة من السجل' : live ? 'متصل' : 'غير متصل'}</span>`];
   if (live) parts.push(`<span>${esc(modeText)}</span>`);
   if (live && m.batW > 10) parts.push(`<span class="sb-chg">تشحن <bdi>${fmt.wShort(m.batW)}</bdi></span>`);
   else if (live && m.batW < -10) parts.push(`<span class="sb-dis">تُفرّغ <bdi>${fmt.wShort(-m.batW)}</bdi></span>`);
@@ -1015,9 +1019,9 @@ function viewHome() {
 
   const isBat = /battery/i.test(m.mode || '') || (m.batW ?? 0) < -10;
   const isLine = /line|bypass/i.test(m.mode || '');
-  const live = !m.stale;
+  const live = !m.stale && !state.fromCache;
   const modeText = m.stale ? 'غير متصل' : m.mode ? trValue(m.mode) : isLine ? 'وضع كهرباء الشبكة' : isBat ? 'وضع البطارية' : '—';
-  const modeCls = m.stale ? 'm-off' : /fault/i.test(m.mode || '') ? 'm-fault' : isBat ? 'm-bat' : isLine ? 'm-line' : '';
+  const modeCls = state.fromCache || m.historical ? 'm-saved' : !live ? 'm-off' : /fault/i.test(m.mode || '') ? 'm-fault' : isBat ? 'm-bat' : isLine ? 'm-line' : '';
   const soc = Math.max(0, Math.min(100, m.soc ?? 0));
   const C = 2 * Math.PI * 52;
   const e = eta(m);
@@ -1061,7 +1065,7 @@ function viewHome() {
     ].map((c) => (live ? c : { ...c, sub: 'آخر قيمة مسجّلة' })),
     // البطارية ظاهرة في المخطط والحلقة، فمكانها هنا للإنفرتر نفسه
     { page: 'device', title: 'الإنفرتر', icon: icons.inverter, color: m.stale ? 'c-slate' : m.fault ? 'c-pink' : 'c-green',
-      value: m.historical && m.stale ? 'الحالة غير مؤكدة' : m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
+      value: state.fromCache || (m.historical && m.stale) ? 'الحالة غير مؤكدة' : m.stale ? 'غير متصل' : m.fault ? 'يوجد عطل' : 'يعمل', sub: m.stale ? fmt.ago(m.age) : m.mode ? trValue(m.mode) : 'الحالة والإعدادات' },
   ], live ? '' : 'stale')}
   </div></div>`;
 }
@@ -1132,7 +1136,7 @@ function scene(m, live, isLine) {
   const sky = currentSky(m);
   const pv = live && (m.pvW ?? 0) > 5;
   const w = state.weather && Date.now() - state.weather.at < 2 * 36e5 ? state.weather : null;
-  const story = sceneStory(m, w, { kwp: pvKwp(), lowSoc: state.prefs.lowSoc });
+  const story = state.fromCache ? null : sceneStory(m, w, { kwp: pvKwp(), lowSoc: state.prefs.lowSoc });
   const loc = weatherLoc();
   const parts = sceneParts(m, live, isLine);
   const full = (m.soc ?? 0) >= 98;
@@ -1234,7 +1238,7 @@ function pageLoad(m) {
   ${hero(icons.home, 'c-sky', 'الحمل الحالي', fmt.w(m.outW), m.stale ? 'آخر قيمة مسجّلة' : trValue(m.loadStatus || ''), 'loadNow')}
   <section class="card">
     ${cardH('نسبة الحمل من قدرة الإنفرتر', '', `<b>${m.loadPct ?? '—'}%</b>`)}
-    <div class="bar"><i class="${pct >= state.prefs.overloadPct ? 'hot' : pct >= 50 ? 'warm' : ''}" style="width:${pct}%"></i></div>
+    <div class="bar"><i class="${m.loadPct >= state.prefs.overloadPct ? 'hot' : pct >= 50 ? 'warm' : ''}" style="width:${pct}%"></i></div>
     <div class="bar-legend"><span>0</span><span>${rated ? `القدرة القصوى ${rated} واط` : ''}</span></div>
     ${!m.stale && rated && m.outW !== null ? `<p class="hint">المتبقي المتاح للتشغيل: <b>${fmt.w(Math.max(0, rated - m.outW))}</b>${infoBtn('loadLeft')}</p>` : ''}
   </section>
@@ -1447,7 +1451,7 @@ function reportsHero() {
   const prevName = { day: hd === today() ? 'أمس' : 'اليوم السابق', week: 'الأسبوع السابق', month: 'الـ30 يوماً السابقة' }[kind];
   const isToday = kind === 'day' && hd === today();
   // اليوم لم يكتمل: لا نسبة تغيّر مضللة مقابل يوم كامل
-  const chg = (k, better) => { const c = p.days && !isToday ? change(t[k], p[k], better) : null; return c ? `<em class="trend ${c.cls}">${c.text}</em>` : ''; };
+  const chg = (k, better) => { const c = isToday ? null : pairedChange(h.cur, h.prev, k, better, today()); return c ? `<em class="trend ${c.cls}">${c.text}</em>` : ''; };
   const cover = t.pv != null && t.load > 0 ? Math.min(100, (t.pv / t.load) * 100) : null;
   // الحلقة الأولى تفتح «ملاحظات على منظومتك» (التفاصيل والتوصيات)
   const ring = (v, cls, label, sub, page = '') => {
@@ -1467,7 +1471,7 @@ function reportsHero() {
     <small class="hint">المس الرسم لترى ${kind === 'day' ? 'الوقت' : 'اليوم'} والقيمة.</small>
   </section>
   <div class="ring-row">${ring(t.independence, 'r-green', 'الاستقلالية', 'من الاستهلاك بعيداً عن الشبكة', 'advisor')}${ring(cover, 'r-amber', 'تغطية الألواح', 'الإنتاج مقابل الاستهلاك')}</div>
-  <section class="card cmp-card"><div class="card-h"><h2>مقارنة بـ${prevName}</h2></div>
+  <section class="card cmp-card"><div class="card-h"><h2>مقارنة بـ${prevName}</h2></div><small>النسب للأيام المتقابلة المكتملة فقط.</small>
     ${row('الإنتاج', 'pv', 'up')}${row('الاستهلاك', 'load', 'down')}${row('سحب الشبكة (تقدير)', 'grid', 'down')}
     ${gc ? `<div class="cmp-r"><span>كلفة الشبكة</span><b><bdi>${esc(costText(gc))}</bdi></b></div>` : ''}
     ${isToday ? '<p class="hint">اليوم لم ينتهِ بعد، فالمقارنة مع أمس كاملاً للاطلاع فقط.</p>' : ''}
@@ -1593,7 +1597,7 @@ async function daySamples(date, d = device()) {
   let err;
   if (serverHistFails < 3) {
     try {
-      const off = store.get('tz.' + d.sn, 0);
+      const off = tzOffset(d.sn);
       const s = shiftToDay(rowsToSamples(await api.dayHistory(d, date)), off, date);
       serverHistFails = 0;
       // فرق التوقيت ينقل قراءات طرف اليوم لليوم المجاور: نكمل من يوم الخادم المجاور (اختياري)
@@ -1717,7 +1721,7 @@ function pageDay() {
     ${pvKwp() && s.pvKwh != null ? stat('إنتاج كل كيلوواط ألواح', (s.pvKwh / pvKwp()).toFixed(2), 'ك.و.س', 'c-amber', '', 'yieldKwp') : ''}
     ${state.prefs.price && s.pvKwh != null ? stat('التوفير', ...moneyStat(s.pvKwh), 'c-green', '', 'savings') : ''}
   </div>
-  <p class="hint">${SRC[r.source]} · ${countAr(r.samples.length, READINGS)} · ${numAr(s.coveredH, 1)} ساعة مغطّاة${infoBtn('report')}</p>
+  <p class="hint">${SRC[r.source]} · ${countAr(r.samples.length, READINGS)} · ${numAr(s.coveredH, 1)} ساعة مسجّلة · الحمل ${numAr(s.loadH, 1)} ساعة · الألواح ${numAr(s.pvH, 1)} ساعة${infoBtn('report')}</p>
   <section class="card"><div class="card-h"><h2>القدرة خلال اليوم</h2></div><div class="chart-box"><canvas id="cPower"></canvas></div></section>
   <section class="card"><div class="card-h"><h2>نسبة شحن البطارية</h2></div><div class="chart-box sm"><canvas id="cSoc"></canvas></div></section>
   <section class="card"><div class="card-h"><h2>جهد البطارية</h2></div><div class="chart-box sm"><canvas id="cBatV"></canvas></div></section>
@@ -1802,7 +1806,7 @@ async function loadRange(kind) {
   });
   if (state.rep[kind]?.token !== token) return;
   const sums = all.slice(0, dates.length);
-  const trend = { cur: totals(sums.filter((s) => td.cur.includes(s.date))), prev: totals(all.slice(dates.length)) };
+  const trend = { cur: sums.filter((s) => td.cur.includes(s.date)), prev: all.slice(dates.length) };
   state.rep[kind] = { dates, sums, trend };
   if (state.page === kind) render();
 }
@@ -1830,8 +1834,8 @@ function pageRange(kind) {
   if (!t.days) return nav + '<div class="empty">لا توجد بيانات لهذه الفترة.</div>';
   const srcs = [...new Set(r.sums.filter((s) => s.count).map((s) => SRC[s.source]))].join('، ');
   // نسبة التغيّر تظهر فقط إذا كان في الفترتين أيام مكتملة فيها بيانات
-  const tr = r.trend?.cur.days && r.trend?.prev.days ? r.trend : null;
-  const trendTag = (k, better) => { const c = tr && change(tr.cur[k], tr.prev[k], better); return c ? `<em class="trend ${c.cls}">${c.text}</em>` : ''; };
+  const tr = r.trend?.cur.length && r.trend?.prev.length ? r.trend : null;
+  const trendTag = (k, better) => { const c = tr && pairedChange(tr.cur, tr.prev, k, better, today()); return c ? `<em class="trend ${c.cls}">${c.text}</em>` : ''; };
   const prevName = kind === 'week' ? 'الأسبوع السابق' : 'الشهر السابق';
   return nav + `
   <div class="stats">
@@ -1846,7 +1850,7 @@ function pageRange(kind) {
     ${stat('الاستقلالية عن الكهرباء', t.independence == null ? '—' : Math.round(t.independence) + '%', 'من استهلاك البيت', 'c-sky')}
   </div>
   <p class="hint">أيام فيها بيانات: ${t.days} من ${r.sums.length} · المصدر: ${esc(srcs)}</p>
-  ${tr ? `<p class="hint">النسب ▲▼ مقارنة بنفس عدد الأيام المكتملة من ${prevName} (${countAr(tr.cur.days, DAY)} مقابل ${countAr(tr.prev.days, DAY)})، واليوم الجاري لا يدخل فيها.</p>` : ''}
+  ${tr ? `<p class="hint">النسب ▲▼ مقارنة بالأيام المتقابلة التي تتوفر فيها 18 ساعة على الأقل لكل قياس من ${prevName}، واليوم الجاري لا يدخل فيها.</p>` : ''}
   <section class="card"><div class="card-h"><h2>الإنتاج والاستهلاك اليومي</h2><small class="muted">كيلوواط ساعة</small></div><div class="chart-box"><canvas id="cRange"></canvas></div></section>
   <section class="card"><div class="card-h"><h2>تفاصيل الأيام</h2></div>
     <div class="table"><div class="tr th"><span>اليوم</span><span>الإنتاج</span><span>الاستهلاك</span><span>البطارية</span></div>
@@ -2367,7 +2371,7 @@ function pageDevice(m) {
   const section = (title, body, open = false) => `<details class="card fold" ${open ? 'open' : ''}><summary><h2>${esc(title)}</h2>${icons.chevL}</summary>${body}</details>`;
   return `
   ${section('الحالة التشغيلية', kv([
-    ['الاتصال', m.historical ? '<span class="tag">قراءة من السجل</span>' : m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
+    ['الاتصال', state.fromCache ? '<span class="tag">قراءة محفوظة</span>' : m.historical ? '<span class="tag">قراءة من السجل</span>' : m.stale ? '<span class="tag bad">غير متصل</span>' : state.demo ? '<span class="tag">تجريبي</span>' : '<span class="tag ok">متصل</span>'],
     ['آخر قراءة', val(m.ts ? fmt.dateTime(m.ts) : null)],
     ['وضع التشغيل', val(m.mode ? trValue(m.mode) : null)],
     ['حالة الحمل', val(m.loadStatus ? trValue(m.loadStatus) : null)],
@@ -2719,7 +2723,7 @@ function nativeCtlConfig(cfg) {
     items: Object.fromEntries(items.map((it) => [String(it.key), String(it.val)])),
     gridLabel: String(items.find((it) => String(it.key) === String(cfg.gridKey))?.val ?? ''),
     solarLabel: String(items.find((it) => String(it.key) === String(cfg.solarKey))?.val ?? ''),
-    staleMin: state.prefs.staleMin, tzOffsetMs: tzOffset(), notify: state.prefs.notify,
+    staleMin: state.prefs.staleMin, stationUtcMin: stationUtc(), notify: state.prefs.notify,
     device: { pn: d.pn, sn: d.sn, devcode: String(d.devcode), devaddr: String(d.devaddr ?? 1) },
   };
 }
@@ -3227,7 +3231,7 @@ function viewMore() {
   if (state.page && pages[state.page]) return pages[state.page]();
   const themeName = { auto: 'تلقائي', dark: 'ليلي', light: 'نهاري' }[state.prefs.theme];
   const m = state.model;
-  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : m.historical ? ['warn', 'قراءة من السجل'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
+  const st = !m ? ['', 'جارٍ القراءة'] : state.demo ? ['demo', 'وضع تجريبي'] : state.fromCache ? ['warn', 'قراءة محفوظة'] : m.historical ? ['warn', 'قراءة من السجل'] : m.stale ? ['off', `غير متصل · ${fmt.ago(m.age)}`] : m.fault ? ['bad', 'يوجد عطل'] : ['on', 'متصل'];
   const temp = m && !m.stale && m.invTemp != null ? ` · <bdi>${Math.round(m.invTemp)}°</bdi>` : '';
   const group = (title, items) => `<h3 class="sec-h">${title}</h3>${listCards(items.filter(Boolean))}`;
   return `
@@ -3313,6 +3317,21 @@ AFTER.settings = () => {
   AFTER.custom();
   bindPrefs($('#view'));
   bindLoc();
+  const zone = $('#stationUtc');
+  if (zone) zone.onchange = async () => {
+    const next = Number(zone.value);
+    if (!await confirmDialog('توقيت المحطة', 'تغيير التوقيت يغيّر عمر القراءة وقرارات التحكم. هل يطابق هذا التوقيت ساعة المحطة في WatchPower؟')) {
+      zone.value = String(stationUtc());
+      return;
+    }
+    store.set('stationUtc.' + sn(), next);
+    state.model = null;
+    state.rep = { dayDate: today(), weekOff: 0, monthOff: 0 };
+    store.keys('sum.' + sn() + '.').forEach(store.del);
+    await syncMonitor();
+    await refresh();
+    render();
+  };
   loadCollector();
   loadPlantInfo();
   // ملخص البطارية يتحدث فوراً مع كل تغيير في السعة أو أدنى نسبة
@@ -3429,6 +3448,10 @@ function pageConn() {
   const c = state.collector;
   const rec = c?.datFetch ? Math.max(5, Math.ceil((c.datFetch * 3) / 60)) : null;
   return `<div class="form">
+      ${state.demo ? '' : `<label class="num-row"><span>توقيت المحطة</span><select dir="ltr" id="stationUtc">${Array.from({ length: 105 }, (_, i) => {
+        const v = i * 15 - 720;
+        return `<option value="${v}" ${stationUtc() === v ? 'selected' : ''}>UTC${v < 0 ? '-' : '+'}${Math.floor(Math.abs(v) / 60)}:${String(Math.abs(v) % 60).padStart(2, '0')}</option>`;
+      }).join('')}</select></label><small>يبدأ بتوقيت الهاتف عند أول استخدام. اضبطه حسب توقيت المحطة، وراجعه عند التوقيت الصيفي.</small>`}
       ${numField('staleMin', 'اعتبار الإنفرتر غير متصل بعد', 'دقيقة', 5, 180, '', 'stale')}
     </div>
     ${rec && rec > state.prefs.staleMin ? `<p class="note warn">${icons.warn}<span>وحدتك ترفع قراءة كل ${Math.round(c.datFetch / 60)} دقائق، فالمدة الحالية قصيرة وقد تُظهر «غير متصل» خطأً. ننصح بـ ${rec} دقيقة.</span></p>` : ''}`;

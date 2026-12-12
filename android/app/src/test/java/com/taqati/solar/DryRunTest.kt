@@ -47,15 +47,15 @@ class DryRunTest {
 
     @Test
     fun noDecisionKeepsReasonWithoutLogging() {
-        // قديمة، أو متقدمة أكثر من 20 دقيقة، أو لا حاجة لتحويل: لا سجل، والسبب محفوظ للعرض
-        for ((soc, age) in listOf(20.0 to 16 * 60_000L, 20.0 to -25 * 60_000L, 70.0 to 0L)) {
+        // قديمة، أو متقدمة أكثر من دقيقتين، أو لا حاجة لتحويل: لا سجل، والسبب محفوظ للعرض
+        for ((soc, age) in listOf(20.0 to 16 * 60_000L, 20.0 to -25 * 60_000L, 20.0 to -5 * 60_000L, 20.0 to -121_000L, 70.0 to 0L)) {
             val r = ControlRunner.run(now, config, CtlState(), api(soc = soc, age = age))
             assertEquals("none", r.status)
             assertNull(r.to)
             assertTrue(r.state.lastNote.startsWith("تجربة"))
         }
-        // متقدمة بدقائق قليلة (فرق ساعة الخادم): ما زالت حيّة
-        assertEquals("simulated", ControlRunner.run(now, config, CtlState(), api(age = -5 * 60_000L)).status)
+        // عند حد انحراف الساعة المسموح بالضبط تبقى حيّة
+        assertEquals("simulated", ControlRunner.run(now, config, CtlState(), api(age = -2 * 60_000L)).status)
     }
 }
 
