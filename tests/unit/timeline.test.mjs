@@ -10,8 +10,8 @@ test('القراءة تُعاد صلاحيتها بعد فشل الاتصال؛ 
  const old = { ts: now - 14 * 60000, stale: false };
  assert.equal(revalidate(old, 15, now + 60000).stale, true);
  assert.equal(revalidate({ts:null},15,now).stale,true);
- // متقدمة بدقائق (فرق ساعة الخادم) ما زالت حيّة؛ أكثر من 20 دقيقة ليست حيّة
- assert.equal(revalidate({ts:now+5*60000},15,now).stale,false);
+ assert.equal(revalidate({ts:now+120000},15,now).stale,false);
+ assert.equal(revalidate({ts:now+5*60000},15,now).stale,true);
  assert.equal(revalidate({ts:now+25*60000},15,now).stale,true);
  assert.equal(normalize([]).stale,true);
 });

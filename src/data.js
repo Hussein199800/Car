@@ -26,7 +26,7 @@ export function dayKey(t = Date.now()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 export const today = (offset = 0) => dayKey(Date.now() + offset * 864e5);
-// سجل الخادم بتوقيته هو: نطبّق فرق التوقيت المكتشف، ثم نُبقي فقط ما يقع في اليوم المعروض بتوقيت الهاتف
+// سجل الخادم بتوقيته هو: نطبّق فرق توقيت المحطة، ثم نُبقي فقط ما يقع في اليوم المعروض بتوقيت الهاتف
 export function shiftToDay(samples, off, date) {
   if (off) samples.forEach((x) => { x.ts += off; });
   return samples.filter((x) => dayKey(x.ts) === date);
@@ -70,6 +70,7 @@ const isLine = (m) => /line|utility|bypass/i.test(m || '');
 
 export function summarize(date, samples, source) {
   const s = samples.filter((x) => x.ts).sort((a, b) => a.ts - b.ts);
+  let loadH = 0, pvH = 0, gridSampleH = 0, batSampleH = 0, energyH = 0;
   let loadWh = null, pvWh = null, gridH = 0, batH = 0, coveredH = 0;
   let chgWh = null, disWh = null, solarChgWh = null, gridChgWh = null, gridLoadWh = 0, nightLoadWh = null, modeH = 0, nightH = 0, inferH = 0;
   for (let i = 1; i < s.length; i++) {
@@ -77,6 +78,10 @@ export function summarize(date, samples, source) {
     if (dt <= 0 || dt > MAX_GAP_H) continue;
     const x = s[i];
     coveredH += dt;
+    if (x.outW != null) loadH += dt;
+    if (x.pvW != null) pvH += dt;
+    if (x.gridV != null) gridSampleH += dt;
+    if (x.batW != null || x.mode) batSampleH += dt;
     const grid = gridPresent(x.gridV, x.gridRatedV);
     if (x.outW != null) loadWh = (loadWh ?? 0) + x.outW * dt;
     if (x.pvW != null) pvWh = (pvWh ?? 0) + x.pvW * dt;
@@ -99,6 +104,7 @@ export function summarize(date, samples, source) {
       disWh = (disWh ?? 0) + dis * dt;
       // في وضع الشبكة يمرّ الحمل من الشبكة، والألواح تشحن البطارية أولاً وما نقص فمن الشبكة
       if (chg === 0 || line === false || (line === true && x.pvW != null)) {
+        if (line !== null && x.outW != null) energyH += dt;
         const solar = line ? Math.min(chg, Math.max(0, x.pvW)) : chg;
         solarChgWh = (solarChgWh ?? 0) + solar * dt;
         gridChgWh = (gridChgWh ?? 0) + (chg - solar) * dt;
@@ -121,7 +127,7 @@ export function summarize(date, samples, source) {
   }
   const today = meter;
   // نسبة 0% مع جهد بطارية صفر أو غير مقروء تعني أن الإنفرتر لم يقرأ البطارية (مطفأ أو فاصل)، لا أنها فرغت فعلاً
-  const socOk = (x) => x.soc != null && !(x.soc === 0 && !(x.batV > 5));
+  const socOk = (x) => Number.isFinite(x.soc) && x.soc >= 0 && x.soc <= 100 && !(x.soc === 0 && !(x.batV > 5));
   const socs = s.filter(socOk).map((x) => x.soc);
   const loads = s.map((x) => x.outW).filter((v) => v != null);
   // أول وقت لأدنى وأعلى نسبة شحن، ووقت امتلاء البطارية
@@ -142,7 +148,7 @@ export function summarize(date, samples, source) {
   // «جزئي» إذا غطّت القراءات أقل من 22 ساعة من يوم مضى، أو عُرف وضع الشبكة في أقل من 95% منها
   const past = date < dayKey();
   const gridBasis = knownPct < 0.5 || s.length < 2 ? null : (knownPct >= 0.95 && (!past || coveredH >= 22)) ? 'estimated' : 'partial';
-  const independence = modeKnown && gridChgWh != null && loadWh > 0 ? Math.max(0, Math.min(100, (1 - (gridLoadWh + gridChgWh) / loadWh) * 100)) : null;
+  const independence = modeKnown && energyH >= coveredH - 1e-6 && gridChgWh != null && loadWh > 0 ? Math.max(0, Math.min(100, (1 - (gridLoadWh + gridChgWh) / loadWh) * 100)) : null;
   return {
     v: SUMMARY_V,
     date,
@@ -157,7 +163,7 @@ export function summarize(date, samples, source) {
     peakW: loads.length ? Math.max(...loads) : null,
     gridH,
     batH,
-    coveredH,
+    coveredH, loadH, pvH, gridSampleH, batSampleH, energyH,
     socMinAt: minAt?.ts ?? null,
     socMaxAt: maxAt?.ts ?? null,
     fullAt: fullAt?.ts ?? null,
@@ -180,7 +186,7 @@ export function summarize(date, samples, source) {
 }
 
 // تُعاد حسابات الملخصات القديمة لتمييز القياسات المفقودة من الصفر المقاس.
-export const SUMMARY_V = 4;
+export const SUMMARY_V = 5;
 export function cachedSummary(sn, date) {
   const c = store.get(`sum.${sn}.${date}`, null);
   return c && c.v === SUMMARY_V ? c : null;

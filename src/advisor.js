@@ -13,7 +13,7 @@ const lastDays = (n) => (n === 1 ? 'آخر يوم' : 'آخر ' + countAr(n, DAY)
 const hhmm = (m) => fmt.time(new Date(2000, 0, 1, Math.floor(m / 60), Math.round(m % 60)).getTime());
 
 // يوم «كامل» = بيانات تغطي معظم ساعاته، حتى لا تُقارن أيام ناقصة بأيام كاملة
-export const fullDays = (sums, todayKey) => sums.filter((s) => s && s.date < todayKey && s.count > 1 && s.coveredH >= 18);
+export const fullDays = (sums, todayKey) => sums.filter((s) => s && s.date < todayKey && s.count > 1 && Math.min(s.loadH ?? s.coveredH, s.pvH ?? s.coveredH) >= 18);
 
 // السعة القابلة للاستخدام بالكيلوواط ساعة: من سعة البطارية التي أدخلها المستخدم وجهدها
 export const capacityKwh = (ah, volts) => (ah && volts ? (ah * volts) / 1000 : null);
@@ -26,11 +26,11 @@ export function analyze(sums, { todayKey, prefs = {}, ratedW = null, volts = nul
   const sum = (k) => days.reduce((a, s) => a + (s[k] || 0), 0);
   const mean = (key) => avg(days.map((s) => s[key]).filter(Number.isFinite));
   const discharge = mean('disKwh');
-  const indep = days.filter((s) => s.independence != null);
+  const indep = days.filter((s) => s.independence != null && s.loadKwh > 0);
 
   const r = {
     days: n,
-    independence: indep.length ? avg(indep.map((s) => s.independence)) : null,
+    independence: indep.length ? indep.reduce((a, s) => a + s.independence * s.loadKwh, 0) / indep.reduce((a, s) => a + s.loadKwh, 0) : null,
     independenceDays: indep.map((s) => ({ date: s.date, v: s.independence })),
     avgPv: mean('pvKwh'),
     avgLoad: mean('loadKwh'),

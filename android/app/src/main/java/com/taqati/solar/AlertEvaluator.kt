@@ -24,6 +24,12 @@ data class Snapshot(
     val pvW: Double? = null,
 )
 
+// لا نثق بإزاحة استنتجتها نسخة قديمة من عمر القراءة.
+fun stationOffsetMs(utcMinutes: Int): Long {
+    if (utcMinutes !in -720..840) return 0L
+    return java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong() - utcMinutes * 60_000L
+}
+
 data class MonitorConfig(
     val sn: String,
     val staleMin: Int = 15,
@@ -42,7 +48,7 @@ data class MonitorConfig(
         fun fromJson(o: JSONObject) = MonitorConfig(
             sn = o.optString("sn"),
             staleMin = o.optInt("staleMin", 15),
-            tzOffsetMs = o.optLong("tzOffsetMs", 0),
+            tzOffsetMs = stationOffsetMs(o.optInt("stationUtcMin", Int.MIN_VALUE)),
             lowSoc = o.optInt("lowSoc", 30),
             overloadPct = o.optInt("overloadPct", 80),
             alertGrid = o.optBoolean("alertGrid", true),
@@ -102,7 +108,8 @@ object AlertEvaluator {
         }
         return Snapshot(
             tsRaw = parseTs(find(points, Regex("^timestamp$"), Regex("^time$"), Regex("^date$"))),
-            soc = num(find(points, Regex("^battery capacity"), Regex("^soc$"), Regex("state of charge"))),
+            soc = num(find(points, Regex("^battery capacity"), Regex("^soc$"), Regex("state of charge")))
+                ?.takeIf { it in 0.0..100.0 && (it != 0.0 || (batV ?: 0.0) > 5.0) },
             gridV = num(find(points, Regex("^grid voltage"), Regex("^ac input voltage"))),
             gridRatedV = num(find(points, Regex("^grid rating voltage"), Regex("^ac output rating voltage"))),
             loadPct = num(find(points, Regex("^output load percent"), Regex("^load percent"))),

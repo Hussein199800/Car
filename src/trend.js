@@ -32,3 +32,17 @@ export function change(cur, prev, better = 'up') {
     text: `${flat ? '' : pct > 0 ? '▲ ' : '▼ '}${Math.abs(pct).toFixed(0)}%`,
   };
 }
+
+// لا يُدخل غياب حساس في أحد اليومين صفراً في المقارنة، ولا نقارن اليوم الجاري بيوم كامل.
+export function pairedChange(cur, prev, metric, better, todayKey) {
+  const [key, hours] = {
+    pv: ['pvKwh', 'pvH'], load: ['loadKwh', 'loadH'], grid: ['gridKwh', 'energyH'],
+    gridH: ['gridH', 'gridSampleH'], batH: ['batH', 'batSampleH'],
+  }[metric];
+  const valid = (s) => s && s.date < todayKey && s[hours] >= 18 && Number.isFinite(s[key]);
+  let a = 0, b = 0;
+  cur.forEach((s, i) => {
+    if (valid(s) && valid(prev[i])) { a += s[key]; b += prev[i][key]; }
+  });
+  return change(a, b, better);
+}
