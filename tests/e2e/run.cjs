@@ -207,6 +207,21 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, { api: (action, params) => {
+        if (action === 'auth') return { err: 0, dat: { token: 'alternate', secret: 'other', expire: 7200 } };
+        if (action === 'webQueryDeviceEs') return { err: 0, dat: { device: [DEVICE] } };
+        if (action === 'queryDeviceLastData' && params.get('token') === 'alternate')
+          return { err: 0, dat: points(Date.now() - 3 * 60000, { SN: DEVICE.sn, 'Battery Capacity': '18' }) };
+        if (action.startsWith('queryDevice')) return { err: 1, desc: 'ERR_SYSTEM_EXCEPTION' };
+      } });
+      await page.waitForSelector('.dev .dot.on');
+      check('استعادة القراءة من الخادم الآخر بعد فشل القراءة والسجل', (await text(page, '.banner')).includes('ShineMonitor') &&
+        (await text(page, '.ring-txt')).includes('18%') && page.calls.some(c => c.action === 'queryDeviceDataOneDay'));
+      check('الجلسة الأصلية لا تتبدل عند استعادة القراءة', await page.evaluate(() => JSON.parse(localStorage.getItem('taqati.session')).profile === 'dess'));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });

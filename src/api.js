@@ -242,7 +242,9 @@ export class WatchPowerApi {
           const stage = historyError.action === 'queryDeviceDataOneDay' ? 'سجل اليوم الكامل'
             : historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
           const reason = historyError.desc?.match(/^ERR_[A-Z_]+/)?.[0] || 'تعذّر الاتصال';
-          throw new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
+          const failure = new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
+          if (stage !== 'تجديد الجلسة') failure.desc = historyError.desc;
+          throw failure;
         }
         const { titles, rows } = history;
         const index = titles.findIndex((title) => /^(timestamp|time|date)$/i.test(String(title).trim()));

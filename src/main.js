@@ -1,4 +1,5 @@
 import './styles.css';
+import { readDashboard, readHistory } from './read-recovery.js';
 import './theme.css';
 import { timePoints, replayAt } from './timeline.js';
 import { viewSimulation, bindSimulation } from './simulate.js';
@@ -47,7 +48,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.5';
+const VERSION = '4.0.6';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -589,6 +590,7 @@ function banner() {
     return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}</div></div>`;
   }
   if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
+  if (m?.readSource && !m.stale) return `<div class="banner warn">${icons.info}<span>القراءة ${m.historical ? 'من السجل' : 'المباشرة'} عبر ${esc(m.readSource)} · ${esc(fmt.time(m.ts))}. مسار القراءة البديل يخص التطبيق المفتوح فقط.</span></div>`;
   if (m?.historical) return `<div class="banner warn">${icons.info}<span><b>قراءة من سجل الإنفرتر</b>تعذّرت القراءة المباشرة. وقت العيّنة ${esc(fmt.dateTime(m.ts))} (${esc(fmt.ago(m.age))}).</span></div>`;
   if (m?.stale && !m.ts) return `<div class="banner off">لا يوجد وقت صالح للقراءة؛ الحركة والتقديرات الحية متوقفة.</div>`;
   if (m?.stale) {
@@ -684,15 +686,18 @@ async function refresh(manual = false) {
   renderHeader();
   try {
     const serverDay = dayKey(Date.now() - tzOffset());
-    const { points, historical } = state.demo
+    const { points, historical, readSource } = state.demo
       ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
-      : await api.dashboardReading(d, [serverDay, addDays(serverDay, -1)]);
+      : await readDashboard(client, d, [serverDay, addDays(serverDay, -1)], {
+        offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
+      });
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
     // ولا يُستنتج منها فرق توقيت خاطئ، ثم نجلب الجهاز الحالي فوراً
     if (client !== api || sn() !== d.sn) { state.switched = true; return; }
     if (!points.length) throw new ApiError('الجهاز لم يرسل أي بيانات بعد');
     const model = normalize(points, state.prefs.staleMin, tzOffset());
     model.historical = historical;
+    model.readSource = readSource;
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -1598,12 +1603,12 @@ async function daySamples(date, d = device()) {
   if (serverHistFails < 3) {
     try {
       const off = tzOffset(d.sn);
-      const s = shiftToDay(rowsToSamples(await api.dayHistory(d, date)), off, date);
+      const s = shiftToDay(rowsToSamples(await readHistory(api, d, date)), off, date);
       serverHistFails = 0;
       // فرق التوقيت ينقل قراءات طرف اليوم لليوم المجاور: نكمل من يوم الخادم المجاور (اختياري)
       if (s.length && Math.abs(off) >= 60000) {
         try {
-          const nb = shiftToDay(rowsToSamples(await api.dayHistory(d, addDays(date, off > 0 ? -1 : 1))), off, date);
+          const nb = shiftToDay(rowsToSamples(await readHistory(api, d, addDays(date, off > 0 ? -1 : 1))), off, date);
           const seen = new Set(s.map((x) => x.ts));
           nb.forEach((x) => { if (!seen.has(x.ts)) s.push(x); });
           s.sort((x, y) => x.ts - y.ts);
