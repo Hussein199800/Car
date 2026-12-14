@@ -43,8 +43,8 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
         val session = Session.fromJson(original) ?: return Result.success()
 
         val client = WatchPowerClient(session)
-        val points = try {
-            client.lastData(dev)
+        val snap = try {
+            client.monitorSnapshot(dev, cfg, cfgObj.optJSONObject("groupedClock"))
         } catch (e: Exception) {
             if (SecureStore.get(ctx, "session") != original || MainActivity.inForeground ||
                 prefs.getString(MonitorStore.CONFIG, null) != cfgJson) return Result.success()
@@ -65,10 +65,9 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
         if (SecureStore.get(ctx, "session") != original || MainActivity.inForeground ||
             prefs.getString(MonitorStore.CONFIG, null) != cfgJson) return Result.success()
         prefs.edit().putInt(MonitorStore.FAILS, 0).apply()
-        if (points.isEmpty()) return Result.success()
+        if (snap == null) return Result.success()
 
         val flags = JSONObject(prefs.getString(MonitorStore.FLAGS, "{}") ?: "{}")
-        val snap = AlertEvaluator.snapshot(points)
         val now = System.currentTimeMillis()
         val out = AlertEvaluator.evaluate(snap, cfg, flags, now)
         // أداة الشاشة الرئيسية تبقى محدّثة والتطبيق مغلق

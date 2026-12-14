@@ -50,6 +50,21 @@ class WatchPowerClientTest {
     }
 
     @Test
+    fun monitorReusesSessionForLanguageFallback() {
+        val urls = mutableListOf<String>()
+        val client = WatchPowerClient(Session("dess", "u", "h", "TOKEN", "SECRET", Long.MAX_VALUE), { url ->
+            urls += url
+            if (url.contains("i18n=en_US")) """{"err":1,"desc":"ERR_SYSTEM_EXCEPTION"}"""
+            else """{"err":0,"dat":[{"title":"Battery Capacity","val":"18"}]}"""
+        })
+        assertEquals(listOf(Point("Battery Capacity", "18")), client.monitorData(Device("p", "s", "2451", "1")))
+        assertEquals(2, urls.size)
+        assertTrue(urls.first().contains("_app_id_=com.taqati.solar"))
+        assertTrue(urls.last().endsWith("i18n=en"))
+        assertTrue(urls.all { it.contains("token=TOKEN&action=queryDeviceLastData") })
+    }
+
+    @Test
     fun expiredTokenReauthenticatesOnce() {
         var calls = 0
         val session = Session("dess", "u", WatchPowerClient.sha1("pw"), "OLD", "S", Long.MAX_VALUE)

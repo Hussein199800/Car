@@ -222,6 +222,21 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, { api: (action, q) => {
+        if (action === 'authSource') return { err: 0, dat: {token: 'web', secret: 'other', expire: 7200} };
+        if (action === 'webQueryDeviceEs') return {err: 0, dat: {device: [DEVICE]}};
+        if (action === 'queryDeviceLastData' && q.get('token') === 'web')
+          return {err: 0, dat: points(Date.now() - 180000, {SN: DEVICE.sn, 'Battery Capacity': '18'})};
+        if (action.startsWith('queryDevice')) return {err: 1, desc: 'ERR_SYSTEM_EXCEPTION'};
+      } });
+      await page.waitForSelector('.dev .dot.on');
+      check('استعادة قراءة الجهاز من واجهة الويب لنفس الخدمة قبل تجربة حساب آخر',
+        (await text(page, '.banner')).includes('DessMonitor Web') && (await text(page, '.ring-txt')).includes('18%') &&
+        page.calls.some(c => c.params.i18n === 'en') && !page.calls.some(c => c.action === 'auth'));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });
@@ -292,6 +307,83 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       check('تطبيق توقيت المحطة المحفوظ', (await text(page, '.dev-sub')).includes('آخر قراءة') && !(await page.$('.banner.off')));
       const offline = await page.evaluate(() => JSON.parse(localStorage.getItem('taqati.log') || '[]').filter((e) => e.cat === 'conn').length);
       check('لا تنبيه انقطاع كاذب بسبب التوقيت', offline === 0);
+      await page.context().close();
+    }
+
+    {
+      let restored = false;
+      const page = await newPage(browser, { viewport: {width: 320, height: 640}, storage: {devPollSec: 5},
+        api: (a) => restored ? lastData(1)(a) : { err: 3, desc: 'ERR_SYSTEM_EXCEPTION(do-not-display)' } });
+      await page.waitForSelector('#checkReads');
+      check('عند غياب المحفوظات تظهر رسالة قصيرة بلا تكرار في الرأس', !(await text(page,'.dev-sub')).includes('ERR_') &&
+        !!await page.$('.read-errors:not([open])') && await noHScroll(page));
+      await page.click('#checkReads');
+      await page.waitForFunction(() => document.querySelectorAll('.read-check [aria-live] p').length === 4);
+      const report = await text(page,'.read-check');
+      check('تشخيص اليوم والأمس لا يسرّب نص الخطأ الخاص', report.includes('ERR_SYSTEM_EXCEPTION (3)') && !report.includes('do-not-display') && !report.includes(DEVICE.sn));
+      await page.click('.read-check button');
+      restored = true;
+      await page.waitForSelector('.dev .dot.on', { timeout: 12000 });
+      check('رجوع الخدمة يزيل الخطأ دون مسح أو تدخل', !await page.$('#retryBtn') && !!await page.$('.flow-card'));
+      await page.context().close();
+    }
+    {
+      const page = await newPage(browser, {api: (a) => a === 'querySPDeviceLastData'
+        ? {err: 0, dat: {gts: String(Date.now()-180000), sn: DEVICE.sn, pars: {bt_: [
+          {id:'bt_grid_voltage',val:'184.6'}, {id:'bt_battery_capacity',val:'44'}, {id:'bt_load_active_power_sole',val:'266'}]}}}
+        : {err: 3, desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.waitForSelector('.dev .dot.on');
+      check('القياسات المجمّعة تستعيد الشاشة دون تبديل الحساب', (await text(page,'.ring-txt')).includes('44%') &&
+        (await text(page,'.banner')).includes('المجمّعة') && !page.calls.some(c => c.action === 'auth'));
+      await page.context().close();
+    }
+
+    {
+      let official = Date.now()-300000;
+      const page = await newPage(browser, {api: a => a === 'querySPDeviceLastData'
+        ? {err:0, dat:{gts:String(official-18000000), sn:DEVICE.sn, pars:{bt_:[
+          {id:'bt_grid_voltage',val:'184.6'}, {id:'bt_battery_capacity',val:'44'}, {id:'bt_load_active_power_sole',val:'266'}]}}}
+        : {err:3,desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.click('#checkReads');
+      await page.click('.read-check summary');
+      await page.click('.read-check details button.ghost');
+      check('تعبئة فرق الساعة دون تطبيق تلقائي', await page.inputValue('.read-check input') === stamp(official));
+      await page.click('.read-check details button:not(.ghost)');
+      await page.waitForSelector('.dev .dot.on',{timeout:8000});
+      check('فرق خمس ساعات مؤكد من السجل مع تسجيل عيّنة محلية', (await text(page,'.banner')).includes('مصحّح') &&
+        (await text(page,'.ring-txt')).includes('44%') && await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('taqati.rec.'))));
+      await page.reload();
+      await page.waitForSelector('.dev .dot.on',{timeout:8000});
+      check('استعادة التصحيح بعد إعادة إنشاء العميل', (await text(page,'.banner')).includes('مصحّح'));
+      official += 240000;
+      await page.click('#refreshBtn');
+      await page.waitForFunction(t=>window.__state.model?.ts===t, official);
+      check('وصول عيّنة جديدة بالتوقيت المصحح', await page.evaluate(()=>!window.__state.fromCache && window.__state.model.adjusted));
+      await page.click('#checkReads');
+      await page.click('.read-check button:has-text("إلغاء تصحيح الوقت")');
+      await page.waitForSelector('#retryBtn');
+      check('إلغاء التصحيح يزيل فرق الساعة', !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('groupClock.'))));
+      await page.context().close();
+    }
+
+    {
+      let official = Date.now()-90000;
+      let direct = false;
+      const page = await newPage(browser, {api:a => a === 'querySPDeviceLastData'
+        ? {err:0,dat:{sn:DEVICE.sn,gts:official-18000000,pars:{bt_:[
+          {id:'bt_grid_voltage',val:'212'}, {id:'bt_load_active_power_sole',val:'1509'},
+          {id:'bt_input_power',val:'0'}, {id:'bt_battery_capacity',val:'99'},{id:'bt_battery_voltage',val:'53.1'}]}}}
+        : direct && a === 'queryDeviceLastData' ? {err:0,dat:points(official,{SN:DEVICE.sn,'Battery Capacity':'99','Grid Voltage':'212','AC Output Active Power':'1509','Battery Voltage':'53.1'})}
+        : {err:3,desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.waitForSelector('#confirmGrouped');
+      check('المعاينة غير المؤكدة لا تسجل عيّنات', !await page.evaluate(()=>Object.keys(localStorage).some(k=>k.includes('taqati.rec.'))));
+      direct = true;
+      await page.click('#refreshBtn');
+      await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.includes('groupClock.')),null,{timeout:5000});
+      direct = false;
+      await page.reload();
+      await page.waitForSelector('.dev .dot.on');
+      check('المطابقة الآلية تستعيد القراءات بعد تجدد عطل الخادم', await page.evaluate(()=>window.__state.model.adjusted));
       await page.context().close();
     }
 
@@ -555,6 +647,8 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       const page = await newPage(browser, { loggedIn: false });
       await page.route(/geocoding-api\.open-meteo\.com/, (rt) => rt.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ results: [{ name: 'إدلب', admin1: 'محافظة ادلب', country: 'سوريا', latitude: 35.93, longitude: 36.63 }] }) }));
       await page.click('#demoBtn'); await page.waitForSelector('.flow-card');
+      // تثبيت الظهر حتى لا تدخل حالة النهار في نافذة الغروب حسب ساعة خادم الاختبار.
+      await page.clock.setFixedTime(await page.evaluate(() => new Date().setHours(12, 0, 0, 0)));
       // المشهد: كل حالة طقس بسماء وجملة مختلفة ومنطقية
       const scenes = {};
       for (const k of ['clear', 'rain', 'night']) {

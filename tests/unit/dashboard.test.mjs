@@ -85,7 +85,8 @@ test('both system exceptions recover through a single full-day history request',
   api.request = async (action, params) => {
     actions.push(action);
     if (action !== 'queryDeviceDataOneDay') throw Object.assign(failure('ERR_SYSTEM_EXCEPTION'), { action });
-    assert.deepEqual(params, { ...dev, date: '2026-12-05', i18n: 'en_US', source: '1' });
+    assert.deepEqual(params, { ...dev, date: '2026-12-05', i18n: 'en_US', source: '1',
+      _app_id_: 'com.taqati.solar', _app_client_: 'android', _app_version_: '4.0.11' });
     return { dat: { title: [{ title: 'Timestamp' }, { title: 'Grid Voltage' }], row: [
       { field: ['2026-12-05 11:33:42', '202.3'] }, { field: ['2026-12-05 10:19:38', '204.2'] },
     ] } };

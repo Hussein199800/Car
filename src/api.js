@@ -1,3 +1,5 @@
+import { groupedPoints } from './reading-format.js';
+import pkg from '../package.json' with { type: 'json' };
 import { parseTs } from './model.js';
 
 // عميل خوادم WatchPower (منصة DessMonitor / ShineMonitor)
@@ -8,10 +10,11 @@ const COMPANY_KEY = 'bnrl_frRFjEz8Mkn';
 
 export const PROFILES = {
   dess: { base: 'https://api.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
+  dessWeb: { base: 'https://web.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
   shine: { base: 'https://ios.shinemonitor.com/public/', authAction: 'auth', source: '0' },
 };
 
-const APP = { client: 'web', id: 'taqati-solar', version: '1.0.0' };
+const APP = { _app_client_: 'android', _app_id_: 'com.taqati.solar', _app_version_: pkg.version };
 
 // «لا توجد بيانات» من الرمز الخام للخادم، لا من الرسالة المترجمة
 export const isNoRecord = (e) => e?.code === 12 || /NO_RECORD/.test(String(e?.desc || ''));
@@ -113,9 +116,8 @@ export class WatchPowerApi {
       usr: this.usr,
       'company-key': COMPANY_KEY,
       source: p.source,
-      _app_client_: APP.client,
-      _app_id_: APP.id,
-      _app_version_: APP.version,
+      ...APP,
+      ...(this.profile === 'dessWeb' ? { lang: 'en_US' } : {}),
     }, false);
     const dat = res.dat || {};
     if (!dat.token || !dat.secret) throw new ApiError('استجابة دخول غير صالحة', -1);
@@ -127,6 +129,8 @@ export class WatchPowerApi {
   async request(action, params = {}, retry = true) {
     const p = PROFILES[this.profile];
     const isAuth = action === p.authAction;
+    if (this.profile === 'dessWeb' && ![p.authAction, 'webQueryDeviceEs', 'queryDeviceLastData', 'queryDeviceDataOneDay'].includes(action))
+      throw new ApiError('مسار الويب للقراءة فقط');
     if (!isAuth && (!this.token || Date.now() > this.expire - 120000)) await this.authenticate();
 
     const salt = String(Date.now());
@@ -181,6 +185,12 @@ export class WatchPowerApi {
       });
     };
 
+    // واجهة الويب تعرض أجهزة الحساب مباشرة، دون طلب معرّف محطة.
+    if (this.profile === 'dessWeb') {
+      const r = await this.request('webQueryDeviceEs');
+      (r.dat?.device || []).forEach(add);
+      return devices;
+    }
     let plants = [];
     try {
       const r = await this.request('queryPlants', { pagesize: 50 });
@@ -218,9 +228,22 @@ export class WatchPowerApi {
     return { pn: dev.pn, devcode: dev.devcode, devaddr: dev.devaddr, sn: dev.sn };
   }
 
+  // توثيق المنصة يضع بيانات التطبيق بعد معرّفات الجهاز وداخل التوقيع.
+  async contextualRead(action, dev, extra = {}) {
+    const params = { i18n: 'en_US', ...this.devParams(dev), ...extra, source: PROFILES[this.profile].source, ...APP };
+    return this.request(action, params);
+  }
+
+  async groupedData(dev) {
+    const r = await this.contextualRead('querySPDeviceLastData', dev);
+    return groupedPoints(r.dat);
+  }
+
   // آخر قراءة: مصفوفة من {title, val, unit}
-  async lastData(dev) {
-    const r = await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n: 'en_US' });
+  async lastData(dev, i18n = 'en_US') {
+    const r = this.profile === 'dess' && i18n === 'en_US'
+      ? await this.contextualRead('queryDeviceLastData', dev)
+      : await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n });
     const dat = r.dat;
     if (Array.isArray(dat)) return dat;
     if (Array.isArray(dat?.data)) return dat.data;
@@ -269,6 +292,17 @@ export class WatchPowerApi {
 
   // سجل يوم كامل: يعيد {titles, rows}
   async dayHistory(dev, date) {
+    if (this.profile === 'dessWeb') {
+      try {
+        const r = await this.request('queryDeviceDataOneDay', { ...this.devParams(dev), date, i18n: 'en_US' });
+        const titles = (r.dat?.title || []).map(t => t.title);
+        const rows = (r.dat?.row || []).map(r => r.field || []);
+        return { titles, rows };
+      } catch (e) {
+        if (isNoRecord(e)) return { titles: [], rows: [] };
+        throw e;
+      }
+    }
     const titles = [];
     const rows = [];
     for (let page = 0; page < 30; page++) {
@@ -282,9 +316,7 @@ export class WatchPowerApi {
         if (isNoRecord(e)) break;
         if (e.action !== 'queryDeviceDataOneDayPaging' || !/^ERR_SYSTEM_EXCEPTION\b/.test(e.desc)) throw e;
         try {
-          r = await this.request('queryDeviceDataOneDay', {
-            ...this.devParams(dev), date, i18n: 'en_US', source: PROFILES[this.profile].source,
-          });
+          r = await this.contextualRead('queryDeviceDataOneDay', dev, { date });
         } catch (fallbackError) {
           if (isNoRecord(fallbackError) && !rows.length) break;
           throw fallbackError;
@@ -298,7 +330,8 @@ export class WatchPowerApi {
       const batch = dat.row || [];
       batch.forEach((row) => rows.push(row.field || []));
       // بلا total نكمل حتى صفحة ناقصة؛ معه نتوقف عند بلوغه
-      if (wholeDay || batch.length < 200 || (dat.total != null && rows.length >= Number(dat.total))) break;
+      const total = Number(dat.total);
+      if (wholeDay || !batch.length || (total > 0 ? rows.length >= total : batch.length < 200)) break;
     }
     return { titles, rows };
   }

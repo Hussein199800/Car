@@ -82,7 +82,7 @@ class WatchPowerClient(
             profile.authAction,
             linkedMapOf(
                 "usr" to session.usr, "company-key" to COMPANY_KEY, "source" to profile.source,
-                "_app_client_" to "web", "_app_id_" to "taqati-solar", "_app_version_" to "1.0.0",
+                "_app_client_" to "android", "_app_id_" to BuildConfig.APPLICATION_ID, "_app_version_" to BuildConfig.VERSION_NAME,
             ),
             retry = false,
         )
@@ -129,10 +129,38 @@ class WatchPowerClient(
         return json
     }
 
-    fun lastData(dev: Device): List<Point> {
+    // لا تتغيّر الجلسة ولا مسار الأوامر. المراقبة فقط تجرّب صيغة اللغة الثانية.
+    fun monitorData(dev: Device): List<Point> = try {
+        lastData(dev, context = session.profile == "dess")
+    } catch (e: ApiException) {
+        if (session.profile != "dess" || e.message?.startsWith("ERR_SYSTEM_EXCEPTION") != true) throw e
+        lastData(dev, "en").also { points ->
+            val serial = points.firstOrNull { it.title.trim().equals("SN", true) }?.value?.trim()
+            if (!serial.isNullOrEmpty() && serial != dev.sn) throw ApiException("الرقم التسلسلي غير مطابق")
+        }
+    }
+
+    fun monitorSnapshot(dev: Device, cfg: MonitorConfig, clock: JSONObject?): Snapshot? {
+        try {
+            val points = monitorData(dev)
+            return if (points.isEmpty()) null else AlertEvaluator.snapshot(points)
+        } catch (e: ApiException) {
+            if (clock == null || session.profile != "dess" || e.message?.startsWith("ERR_SYSTEM_EXCEPTION") != true) throw e
+            val data = request("querySPDeviceLastData", contextualParams(dev, "en_US")).optJSONObject("dat") ?: throw e
+            return GroupedReading.parse(data, dev.sn, clock, cfg, now())
+        }
+    }
+
+    private fun contextualParams(dev: Device, language: String) =
+        linkedMapOf("i18n" to language) + devParams(dev) + linkedMapOf(
+            "source" to profile.source, "_app_client_" to "android",
+            "_app_id_" to BuildConfig.APPLICATION_ID, "_app_version_" to BuildConfig.VERSION_NAME,
+        )
+
+    fun lastData(dev: Device, language: String = "en_US", context: Boolean = false): List<Point> {
         val res = request(
             "queryDeviceLastData",
-            linkedMapOf("pn" to dev.pn, "devcode" to dev.devcode, "devaddr" to dev.devaddr, "sn" to dev.sn, "i18n" to "en_US"),
+            if (context) contextualParams(dev, language) else devParams(dev) + ("i18n" to language),
         )
         val arr = res.optJSONArray("dat") ?: res.optJSONObject("dat")?.optJSONArray("data") ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
