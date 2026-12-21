@@ -86,7 +86,7 @@ test('both system exceptions recover through a single full-day history request',
     actions.push(action);
     if (action !== 'queryDeviceDataOneDay') throw Object.assign(failure('ERR_SYSTEM_EXCEPTION'), { action });
     assert.deepEqual(params, { ...dev, date: '2026-12-05', i18n: 'en_US', source: '1',
-      _app_id_: 'com.taqati.solar', _app_client_: 'android', _app_version_: '4.0.11' });
+      _app_id_: 'com.taqati.solar', _app_client_: 'android', _app_version_: '4.0.12' });
     return { dat: { title: [{ title: 'Timestamp' }, { title: 'Grid Voltage' }], row: [
       { field: ['2026-12-05 11:33:42', '202.3'] }, { field: ['2026-12-05 10:19:38', '204.2'] },
     ] } };
@@ -107,4 +107,15 @@ test('a full-day result replaces earlier pages instead of double-counting them',
   const { rows } = await api.dayHistory({}, '2026-12-05');
   assert.equal(rows.length, 210);
   assert.deepEqual(rows[209], [209]);
+});
+
+test('a server exception for one day does not hide a sample from the other day', async () => {
+  const api = new WatchPowerApi();
+  api.lastData = async () => { throw failure('ERR_SYSTEM_EXCEPTION'); };
+  api.dayHistory = async (_, day) => {
+    if (day === '2026-12-13') throw failure('ERR_SYSTEM_EXCEPTION');
+    return { titles: ['Timestamp', 'Grid Voltage'], rows: [['2026-12-12 23:58:34', '212']] };
+  };
+  const r = await api.dashboardReading({}, ['2026-12-13', '2026-12-12']);
+  assert.equal(r.points[1].val, '212');
 });

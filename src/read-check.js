@@ -1,4 +1,5 @@
 import { adjustGrouped } from './reading-format.js';
+import { WatchPowerApi } from './api.js';
 import { fmt, normalize, rowsToSamples } from './model.js';
 
 // لا نسجّل عنوان الطلب أو نصّ الرد أو نعتمد على نتائج الذاكرة المحلية.
@@ -36,16 +37,20 @@ export async function checkReads(api, dev, dates, options, report, active) {
   };
   await run('القراءة المباشرة', async () => pointInfo(await api.lastData(dev)));
   if (api.profile === 'dess') await run('القياسات المجمّعة', async () => pointInfo(await api.groupedData(dev), true));
-  for (const date of dates) {
-    await run('السجل · ' + date, async () => {
-      const history = await api.dayHistory(dev, date);
-      const idx = history.titles.findIndex(t => /^sn$/i.test(String(t).trim()));
-      const rows = history.rows.filter(row => row.length === history.titles.length &&
-        (idx < 0 || !row[idx] || String(row[idx]).trim() === String(dev.sn).trim()));
-      const samples = rowsToSamples({ ...history, rows }).filter(s =>
-        [s.soc, s.gridV, s.pvW, s.outW, s.batV].some(Number.isFinite));
-      return 'وصلت ' + history.rows.length + ' · صالحة ' + samples.length +
-        (samples.length ? ' · آخرها ' + fmt.time(samples[samples.length - 1].ts + options.offset) : '');
-    });
-  }
+  const day = async (client, date) => {
+    const history = await client.dayHistory(dev, date);
+    const idx = history.titles.findIndex(t => /^sn$/i.test(String(t).trim()));
+    const rows = history.rows.filter(row => row.length === history.titles.length &&
+      (idx < 0 || !row[idx] || String(row[idx]).trim() === String(dev.sn).trim()));
+    const samples = rowsToSamples({ ...history, rows }).filter(s =>
+      [s.soc, s.gridV, s.pvW, s.outW, s.batV].some(Number.isFinite));
+    return 'وصلت ' + history.rows.length + ' · صالحة ' + samples.length +
+      (samples.length ? ' · آخرها ' + fmt.time(samples[samples.length - 1].ts + options.offset) : '');
+  };
+  for (const date of dates) await run('السجل · ' + date, () => day(api, date));
+  // خادم تطبيق WatchPower نفسه، بجلسة مؤقتة للقراءة فقط
+  if (api.profile !== 'dess' || !api.usr || !api.pwdHash) return;
+  const official = new WatchPowerApi({ profile: 'watchpower', usr: api.usr, pwdHash: api.pwdHash });
+  await run('خادم WatchPower · المباشرة', async () => pointInfo(await official.lastData(dev)));
+  await run('خادم WatchPower · السجل', () => day(official, dates[0]));
 }

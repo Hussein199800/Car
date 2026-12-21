@@ -30,6 +30,7 @@ test('a changed address is used only for readings, not control', async () => {
 test('secondary session stays separate and is reused for the same device and history', async (t) => {
   const api = primary();
   const auth = t.mock.method(WatchPowerApi.prototype, 'authenticate', async function () {
+    if (this.profile === 'watchpower') failure();
     assert.equal(this.profile, 'dessWeb');
     assert.equal(this.token, '');
     this.token = 'secondary';
@@ -38,7 +39,7 @@ test('secondary session stays separate and is reused for the same device and his
   t.mock.method(WatchPowerApi.prototype, 'dashboardReading', async () => sample());
   t.mock.method(WatchPowerApi.prototype, 'dayHistory', async function (d) { return [this.token, d.pn]; });
   for (let i = 0; i < 2; i++) assert.equal((await readDashboard(api, dev, [])).readSource, 'DessMonitor Web');
-  assert.equal(auth.mock.callCount(), 1);
+  assert.equal(auth.mock.callCount(), 2);
   assert.deepEqual(await readHistory(api, dev, '2026-12-12'), ['secondary', 'other']);
   assert.equal(api.token, 'primary');
   assert.equal(api.profile, 'dess');
@@ -53,7 +54,7 @@ test('wrong device, stale readings, future times and absent data cannot validate
     for (let i = 0; i < 2; i++) await assert.rejects(readDashboard(api, dev, []), /ShineMonitor/);
     read.mock.restore();
   }
-  assert.equal(auth.mock.callCount(), 8);
+  assert.equal(auth.mock.callCount(), 12);
 });
 
 test('no alternate login after logout, network error or password rejection', async (t) => {
@@ -88,6 +89,7 @@ test('DessMonitor Web recovers dated history with isolated auth and no control p
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url) => {
     const { host, searchParams: q } = new URL(url);
+    if (host === 'android.shinemonitor.com') return { ok: true, json: async () => ({ err: 261, desc: 'ERR_NOT_FOUND_USR' }) };
     calls.push([host, q.get('action'), q.get('token'), q.get('source')]);
     const data = {
       authSource: { token: 'web', secret: 'web-secret', expire: 3600 },
@@ -123,7 +125,7 @@ test('unknown Shine account is not retried after cooldown and failure messages c
     await assert.rejects(readDashboard(api, dev, []), e => /DessMonitor Web/.test(e.message) && !e.message.includes('secret'));
     now += 610000;
   }
-  assert.deepEqual(calls, ['dessWeb', 'shine', 'dessWeb']);
+  assert.deepEqual(calls, ['watchpower', 'dessWeb', 'shine', 'watchpower', 'dessWeb']);
 });
 
 test('grouped response uses absolute sample time, ignores mismatched units and rejects stale or missing timestamps', async () => {
@@ -233,11 +235,12 @@ test('diagnostic and dashboard use the same confirmed time and expiry', async t 
   const lines = [];
   const run = () => checkReads(api,dev,[],{offset:0,staleMin:15,clock},(_,v)=>lines.push(v),()=>true);
   await run();
-  assert.ok(lines.at(-1).includes(official));
-  assert.doesNotMatch(lines.at(-1),/خارج المدة/);
+  assert.ok(lines[1].includes(official));
+  assert.doesNotMatch(lines[1],/خارج المدة/);
   now += 11*60000;
+  lines.length = 0;
   await run();
-  assert.match(lines.at(-1),/خارج المدة/);
+  assert.match(lines[1],/خارج المدة/);
 });
 
 test('matching the two actual sources requires all five fields and the exact same second', async () => {
@@ -248,4 +251,73 @@ test('matching the two actual sources requires all five fields and the exact sam
   assert.equal(pairedClock(ref,sample,0,15).delta,18000000);
   for (const change of [{outW:1278},{batV:null},{ts:epoch-1000},{epoch:null}])
     assert.equal(pairedClock(ref,{...sample,...change},0,15),null);
+});
+
+test('Syrian station: server clock is derived from the station offset with no manual match', async (t) => {
+  const { autoClock, confirmClock, groupedPoints } = await import('../../src/reading-format.js');
+  const { normalize } = await import('../../src/model.js');
+  // نفس عينة الهاتف: السجل الرسمي 23:40:58 بتوقيت UTC+3 والوقت الرقمي يسبقه بخمس ساعات
+  const real = Date.UTC(2026, 11, 12, 20, 40, 58);
+  let now = real + 90000;
+  t.mock.method(Date, 'now', () => now);
+  let sample = real - 18000000;
+  const clock = autoClock(180, 0);
+  assert.equal(clock.delta, 18000000);
+  assert.equal(autoClock(480, 0), null);
+  const api = primary();
+  api.groupedData = async () => groupedPoints({ gts: String(sample), sn: dev.sn, pars: { bt_: [{ id: 'bt_battery_capacity', val: '99' }] } });
+  const read = async () => (await readDashboard(api, dev, [], { clock, offset: 0, staleMin: 15 })).points;
+  const first = await read();
+  assert.equal(normalize(first).ts, real);
+  // العينة نفسها لا تؤكد الفرق، والعينة التالية تؤكده
+  const raw = (p) => p.find((x) => x.adjusted).raw;
+  const seen = confirmClock(clock, raw(first));
+  assert.ok(!seen.confirmed);
+  assert.equal(confirmClock(seen, raw(await read())), seen);
+  now += 297000; sample += 297000;
+  assert.equal(confirmClock(seen, raw(await read())).confirmed, true);
+  // عاكس توقف: تنتهي صلاحية القراءة ولا تُجدَّد
+  now += 900000;
+  await assert.rejects(read());
+});
+
+test('a correct server clock is never shifted', async () => {
+  const { autoClock, adjustGrouped, groupedPoints } = await import('../../src/reading-format.js');
+  const points = groupedPoints({ gts: String(Date.now() - 60000), pars: {} });
+  assert.equal(adjustGrouped(points, autoClock(180, 0), 0, 15), points);
+});
+
+test('history comes from the WatchPower app server once, signed with its full context, while grouped data drives the dashboard', async (t) => {
+  const { sha1 } = await import('../../src/api.js');
+  const api = primary();
+  api.dayHistory = failure;
+  api.groupedData = async () => sample().points;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const { host, search, searchParams: q } = new URL(url);
+    calls.push(q.get('action'));
+    assert.equal(host, 'android.shinemonitor.com');
+    assert.equal(q.get('_app_id_'), 'wifiapp.volfw.watchpower');
+    for (const k of ['i18n', 'lang', 'source', '_app_client_', '_app_id_', '_app_version_']) assert.equal(q.getAll(k).length, 1, k);
+    const signed = search.slice(search.indexOf('&action='));
+    const auth = q.get('action') === 'authSource';
+    assert.equal(q.get('sign'), await sha1(q.get('salt') + (auth ? 'hash' : 'Swp') + signed));
+    return { ok: true, json: async () => ({ err: 0, dat: auth ? { token: 'wp', secret: 'S', expire: 3600 }
+      : { title: [{ title: 'Timestamp' }], row: Array.from({ length: 296 }, () => ({ field: ['2026-12-11 23:58:34'] })) } }) };
+  });
+  assert.equal((await readDashboard(api, dev, [])).grouped, true);
+  const [a, b] = await Promise.all([readHistory(api, dev, '2026-12-11'), readHistory(api, dev, '2026-12-10')]);
+  assert.equal(a.rows.length, 296);
+  assert.equal(b.rows.length, 296);
+  assert.equal(calls.filter((x) => x === 'authSource').length, 1);
+  assert.equal(api.token, 'primary');
+  await assert.rejects(new WatchPowerApi({ profile: 'watchpower' }).setCtrl(dev, 'x', '1'), /للقراءة فقط/);
+});
+
+test('failed history discovery keeps the original error and waits before logging in again', async (t) => {
+  const api = primary();
+  api.dayHistory = failure;
+  const auth = t.mock.method(WatchPowerApi.prototype, 'authenticate', async () => failure());
+  for (let i = 0; i < 3; i++) await assert.rejects(readHistory(api, dev, '2026-12-11'), { desc: 'ERR_SYSTEM_EXCEPTION' });
+  assert.equal(auth.mock.callCount(), 2);
 });

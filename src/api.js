@@ -11,10 +11,20 @@ const COMPANY_KEY = 'bnrl_frRFjEz8Mkn';
 export const PROFILES = {
   dess: { base: 'https://api.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
   dessWeb: { base: 'https://web.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
+  // خادم تطبيق WatchPower نفسه. الأجهزة والحسابات تتبع التطبيق الذي سجّلها، ويحدده _app_id_.
+  // https://github.com/davidsmfreire/shinemonitor-api/blob/main/python/shinemonitor_api/_protocol.py
+  watchpower: {
+    base: 'https://android.shinemonitor.com/public/', authAction: 'authSource', source: '1',
+    context: { i18n: 'en_US', lang: 'en_US', source: '1', _app_client_: 'android', _app_id_: 'wifiapp.volfw.watchpower', _app_version_: '1.0.6.3' },
+  },
   shine: { base: 'https://ios.shinemonitor.com/public/', authAction: 'auth', source: '0' },
 };
 
 const APP = { _app_client_: 'android', _app_id_: 'com.taqati.solar', _app_version_: pkg.version };
+
+// مسارات بديلة للقراءة فقط: لا تمر منها أوامر التحكم أبداً
+const READ_ONLY = ['dessWeb', 'watchpower'];
+const READ_ACTIONS = ['authSource', 'webQueryDeviceEs', 'queryDeviceLastData', 'queryDeviceDataOneDay'];
 
 // «لا توجد بيانات» من الرمز الخام للخادم، لا من الرسالة المترجمة
 export const isNoRecord = (e) => e?.code === 12 || /NO_RECORD/.test(String(e?.desc || ''));
@@ -129,8 +139,13 @@ export class WatchPowerApi {
   async request(action, params = {}, retry = true) {
     const p = PROFILES[this.profile];
     const isAuth = action === p.authAction;
-    if (this.profile === 'dessWeb' && ![p.authAction, 'webQueryDeviceEs', 'queryDeviceLastData', 'queryDeviceDataOneDay'].includes(action))
-      throw new ApiError('مسار الويب للقراءة فقط');
+    if (READ_ONLY.includes(this.profile) && !READ_ACTIONS.includes(action))
+      throw new ApiError('هذا المسار للقراءة فقط');
+    // سياق التطبيق كاملاً في آخر كل طلب وداخل التوقيع، دون تكرار أي حقل
+    if (p.context) {
+      const own = Object.entries(params).filter(([k]) => !(k in p.context));
+      params = { ...Object.fromEntries(own), ...p.context };
+    }
     if (!isAuth && (!this.token || Date.now() > this.expire - 120000)) await this.authenticate();
 
     const salt = String(Date.now());
@@ -186,7 +201,7 @@ export class WatchPowerApi {
     };
 
     // واجهة الويب تعرض أجهزة الحساب مباشرة، دون طلب معرّف محطة.
-    if (this.profile === 'dessWeb') {
+    if (READ_ONLY.includes(this.profile)) {
       const r = await this.request('webQueryDeviceEs');
       (r.dat?.device || []).forEach(add);
       return devices;
@@ -257,6 +272,7 @@ export class WatchPowerApi {
       if ((error.action && error.action !== 'queryDeviceLastData') ||
           !/^ERR_(SYSTEM_EXCEPTION|SIGN)\b/.test(error.desc || '')) throw error;
       const directCode = error.desc.match(/^ERR_[A-Z_]+/)[0];
+      let failure;
       for (const date of dates) {
         let history;
         try {
@@ -265,9 +281,12 @@ export class WatchPowerApi {
           const stage = historyError.action === 'queryDeviceDataOneDay' ? 'سجل اليوم الكامل'
             : historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
           const reason = historyError.desc?.match(/^ERR_[A-Z_]+/)?.[0] || 'تعذّر الاتصال';
-          const failure = new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
-          if (stage !== 'تجديد الجلسة') failure.desc = historyError.desc;
-          throw failure;
+          const err = new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
+          if (stage !== 'تجديد الجلسة') err.desc = historyError.desc;
+          failure ||= err;
+          // استثناء الخادم قد يخص يوماً واحداً (كأول دقائق بعد منتصف الليل): نجرّب اليوم التالي في القائمة
+          if (!/^ERR_SYSTEM_EXCEPTION\b/.test(err.desc || '')) throw failure;
+          continue;
         }
         const { titles, rows } = history;
         const index = titles.findIndex((title) => /^(timestamp|time|date)$/i.test(String(title).trim()));
@@ -286,13 +305,14 @@ export class WatchPowerApi {
           return { points, historical: true };
         }
       }
+      if (failure) throw failure;
       throw new ApiError(`القراءة المباشرة (${directCode}) · لا توجد عيّنة مؤرّخة صالحة في سجل اليوم أو الأمس`, error.code);
     }
   }
 
   // سجل يوم كامل: يعيد {titles, rows}
   async dayHistory(dev, date) {
-    if (this.profile === 'dessWeb') {
+    if (READ_ONLY.includes(this.profile)) {
       try {
         const r = await this.request('queryDeviceDataOneDay', { ...this.devParams(dev), date, i18n: 'en_US' });
         const titles = (r.dat?.title || []).map(t => t.title);

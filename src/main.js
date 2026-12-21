@@ -1,6 +1,6 @@
 import { checkReads } from './read-check.js';
 import './styles.css';
-import { matchClock, pairedClock } from './reading-format.js';
+import { autoClock, confirmClock, matchClock, pairedClock } from './reading-format.js';
 import { readDashboard, readHistory, resetRoute } from './read-recovery.js';
 import './theme.css';
 import { timePoints, replayAt } from './timeline.js';
@@ -50,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.11';
+const VERSION = '4.0.12';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -587,21 +587,17 @@ const checkButton = '<button class="btn ghost wide" id="checkReads">فحص ال�
 // لا نحفظ القياسات أو الجلسة هنا. التصحيح تابع للجهاز، لا لكائن الاتصال المتغيّر.
 const clockKey = dev => 'groupClock.' + dev.sn;
 function deviceClock(dev) {
+  if (api.profile !== 'dess') return null;
+  const offset = tzOffset(dev.sn);
+  const auto = autoClock(stationUtc(dev.sn), offset);
   const c = store.get(clockKey(dev), null);
-  if (!c) return null;
-  if (api.profile === 'dess' && (c.confirmed === true || c.until > Date.now()) &&
-      Number.isFinite(c.start) && Number.isInteger(c.delta) && c.delta && !(c.delta % 900000) &&
-      Math.abs(c.delta) <= 50400000 && c.offset === tzOffset(dev.sn)) {
-    if (!c.confirmed) {
-      // ترقية التصحيح السابق الذي أكده المستخدم ولم تنتهِ مدّته.
-      c.confirmed = true;
-      delete c.until;
-      store.set(clockKey(dev), c);
-    }
-    return c;
+  if (!c) return auto;
+  if (Number.isFinite(c.start) && Number.isInteger(c.delta) && c.delta && !(c.delta % 900000) &&
+      Math.abs(c.delta) <= 50400000 && c.offset === offset) {
+    if (c.auto ? c.delta === auto?.delta : c.confirmed === true) return c;
   }
   store.del(clockKey(dev));
-  return null;
+  return auto;
 }
 let checkingReads = false;
 async function showReadCheck() {
@@ -628,7 +624,8 @@ async function showReadCheck() {
     await checkReads(client, dev, [date, addDays(date, -1)], {
       offset, clock: deviceClock(dev), staleMin: state.prefs.staleMin, onSample: m => { sample = m; },
     }, report, active);
-    const calibrated = active() && deviceClock(dev);
+    const saved = active() && deviceClock(dev);
+    const calibrated = saved && !saved.auto;
     if (active() && (sample || calibrated)) {
       const panel = document.createElement('div');
       panel.innerHTML = calibrated
@@ -640,17 +637,6 @@ async function showReadCheck() {
           <button class="btn wide">القيم متطابقة، طبّق التصحيح</button><p role="status"></p></details>`;
       el.querySelector('.sheet > button').before(panel);
       const input = panel.querySelector('input');
-      // فرق خمس ساعات موثّق لبعض الأجهزة فقط. نعرض الوقت للمقارنة دون اختياره تلقائياً.
-      if (input && sample.epoch) {
-        const proposed = fmt.iso(sample.ts + 18000000 - offset);
-        if (matchClock(sample, proposed, offset, state.prefs.staleMin)) {
-          const fill = document.createElement('button');
-          fill.className = 'btn ghost wide';
-          fill.textContent = 'إدخال فرق خمس ساعات · ' + proposed;
-          fill.onclick = () => { input.value = proposed; };
-          input.after(fill);
-        }
-      }
       panel.querySelector('button:not(.ghost), :scope > button').onclick = () => {
         if (!active()) return;
         const value = input?.value.trim().replace(/[٠-٩]/g, c => String(c.charCodeAt(0) - 1632));
@@ -674,18 +660,6 @@ async function showReadCheck() {
   } finally { checkingReads = false; }
 }
 
-function clockPreview() {
-  const preview = state.clockPreview;
-  if (!preview || device() !== preview.dev || !state.netError || deviceClock(preview.dev)) return '';
-  const m = preview.sample;
-  const proposed = fmt.iso(m.ts + 18000000 - tzOffset());
-  if (!matchClock(m, proposed, tzOffset(), state.prefs.staleMin)) return '';
-  return `<div class="banner warn"><div><b>قياسات بتوقيت غير مؤكّد</b>
-    <p>البطارية ${m.soc}% · الحمل ${m.outW} واط · الشبكة ${m.gridV} فولت · الألواح ${m.pvW} واط · البطارية ${m.batV} فولت</p>
-    <p>وقت الخادم <bdi>${fmt.iso(m.ts)}</bdi><br>مع إضافة خمس ساعات <bdi>${proposed}</bdi></p>
-    <button class="btn wide" id="confirmGrouped">أؤكد تطابق الوقت والقيم مع WatchPower</button></div></div>`;
-}
-
 function banner() {
   const m = state.model;
   if (state.demo) return `<div class="banner demo">${icons.info}<span>وضع تجريبي — هذه البيانات للعرض فقط وليست من جهازك.</span></div>`;
@@ -698,7 +672,7 @@ function banner() {
     const time = m.ts ? esc(fmt.dateTime(m.ts)) : 'وقت القراءة غير معروف';
     const title = state.netError ? 'تعذّر تحديث القراءات' : 'جارٍ التحقق من آخر قراءة';
     const details = state.netError ? `<details><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details>` : '';
-    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}${clockPreview()}${state.netError ? checkButton : ''}</div></div>`;
+    return `<div class="banner warn saved-reading">${icons.info}<div><b>${title}</b>آخر بيانات محفوظة على الهاتف · ${time}. حالة الإنفرتر الآن غير مؤكدة.${details}${state.netError ? checkButton : ''}</div></div>`;
   }
   if (m?.age < -FUTURE_TOLERANCE_MS) return `<div class="banner warn">وقت القراءة متقدّم على ساعة الهاتف. راجع توقيت المحطة في الإعدادات ← الاتصال. التقديرات الحية متوقفة.</div>`;
   if (m?.readSource && !m.stale) return `<div class="banner warn">${icons.info}<span>القراءة ${m.historical ? 'من السجل' : 'المباشرة'} عبر ${esc(m.readSource)} · ${esc(fmt.time(m.ts))}. مسار القراءة البديل يخص التطبيق المفتوح فقط.${m.grouped ? ' بعض الحقول غير متاحة.' + checkButton : ''}</span></div>`;
@@ -795,7 +769,7 @@ async function verifyClock(client, dev, reference) {
   const offset = tzOffset(dev.sn);
   try {
     const points = await client.groupedData(dev);
-    if (client !== api || device() !== dev || offset !== tzOffset() || deviceClock(dev)) return;
+    if (client !== api || device() !== dev || offset !== tzOffset() || deviceClock(dev)?.confirmed) return;
     const serial = points.find(p => p.title === 'SN')?.val;
     if (serial && serial.trim() !== dev.sn.trim()) return;
     const grouped = normalize(points, state.prefs.staleMin, offset);
@@ -813,17 +787,9 @@ async function refresh(manual = false) {
   renderHeader();
   try {
     const serverDay = dayKey(Date.now() - tzOffset());
-    state.clockPreview = null;
     const { points, historical, readSource, grouped } = state.demo
       ? { points: demoPoints(Date.now(), state.demoSky), historical: false }
       : await readDashboard(client, d, [serverDay, addDays(serverDay, -1)], {
-        onGrouped: points => {
-          const m = normalize(points, state.prefs.staleMin, tzOffset());
-          m.epoch = points.find(p => p.title === 'Timestamp')?.epoch;
-          if (m.epoch && m.stale && [m.soc,m.outW,m.pvW,m.gridV,m.batV].every(Number.isFinite)) {
-            state.clockPreview = { dev:d, sample:m };
-          }
-        },
         clock: deviceClock(d), offset: tzOffset(), staleMin: state.prefs.staleMin, active: () => api === client && sn() === d.sn,
       });
     // تبديل الجهاز أو الخروج أثناء الطلب: نتجاهل الرد حتى لا تظهر قراءة جهاز باسم جهاز آخر
@@ -835,12 +801,21 @@ async function refresh(manual = false) {
     model.readSource = readSource;
     model.grouped = !!grouped;
     model.adjusted = !!grouped && points.some(p => p.adjusted);
-    state.clockPreview = null;
-    if (model.grouped && !model.adjusted && !model.stale && points.some(p => p.epoch) && deviceClock(d)?.epoch) {
+    if (model.grouped && !model.adjusted && !model.stale && points.some(p => p.epoch) && store.get(clockKey(d), null)) {
       // تحسن القراءة العادية لا يعني تغيّر ساعة المسار المجمّع نفسه.
       store.del(clockKey(d));
       syncMonitor();
     }
+    let clock = model.adjusted ? deviceClock(d) : null;
+    if (clock?.auto && !clock.confirmed) {
+      const next = confirmClock(clock, points.find(p => p.adjusted).raw);
+      if (next !== clock && store.set(clockKey(d), next)) {
+        clock = next;
+        if (clock.confirmed) syncMonitor();
+      }
+    }
+    // حتى تصل عينة ثانية نعرض القراءة فقط، دون تسجيل أو تنبيه
+    model.provisional = model.adjusted && !clock?.confirmed;
     state.model = model;
     state.fetchedAt = Date.now();
     state.fetchCount = (state.fetchCount || 0) + 1;
@@ -854,13 +829,13 @@ async function refresh(manual = false) {
         state.session = api.session;
         secure.set('session', state.session).catch(() => {});
       }
-      recordSample(d.sn, state.model);
-      if (!grouped && !historical && !readSource && !model.stale && pendingPair.get(client) === d.sn && !deviceClock(d)) {
+      if (!model.provisional) recordSample(d.sn, state.model);
+      if (!grouped && !historical && !readSource && !model.stale && pendingPair.get(client) === d.sn && !deviceClock(d)?.confirmed) {
         pendingPair.delete(client);
         void verifyClock(client, d, model);
       }
     }
-    if (!historical || !model.stale) checkAlerts(state.model);
+    if (!model.provisional && (!historical || !model.stale)) checkAlerts(state.model);
     pushWidget(state.model);
     if (manual && historical) toast('تم جلب آخر قراءة متاحة من السجل');
     else if (manual) toast(state.model.stale ? 'تم التحديث — الإنفرتر ما زال غير متصل' : 'تم التحديث', state.model.stale ? 'bad' : 'ok');
@@ -929,7 +904,7 @@ function monitorConfig() {
   return {
     enabled: !!(p.bgMonitor && state.session && d && !state.demo),
     sn: d?.sn || '', device: d ? { pn: d.pn, sn: d.sn, devcode: String(d.devcode), devaddr: String(d.devaddr ?? 1) } : null,
-    groupedClock: d && !state.demo ? deviceClock(d) : null,
+    groupedClock: d && !state.demo && deviceClock(d)?.confirmed ? deviceClock(d) : null,
     staleMin: p.staleMin, stationUtcMin: stationUtc(), lowSoc: p.lowSoc, overloadPct: p.overloadPct,
     alertGrid: p.alertGrid, alertOffline: p.alertOffline, alertFull: p.alertFull, notify: p.notify,
     alertTemp: p.alertTemp, tempBat: p.tempBat, tempInv: p.tempInv,
@@ -1176,7 +1151,7 @@ function viewHome() {
   const m = state.model;
   if (!m) {
     return state.netError
-      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>ستتكرر المحاولة تلقائياً أثناء فتح التطبيق. حالة الإنفرتر غير مؤكدة.</p>${clockPreview()}<details class="read-errors"><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details><button class="btn primary" id="retryBtn">إعادة المحاولة</button>${checkButton}</div>`
+      ? `<div class="empty">${icons.offline.replace('<svg', '<svg class="empty-ic"')}<b>تعذّر جلب بيانات الإنفرتر</b><p>ستتكرر المحاولة تلقائياً أثناء فتح التطبيق. حالة الإنفرتر غير مؤكدة.</p><details class="read-errors"><summary>تفاصيل الخطأ</summary>${esc(state.netError)}</details><button class="btn primary" id="retryBtn">إعادة المحاولة</button>${checkButton}</div>`
       : '<div class="empty"><div class="spinner"></div>جارٍ جلب بيانات الإنفرتر…</div>';
   }
   const pages = { load: pageLoad, battery: pageBattery, solar: pageSolar, grid: pageGrid, device: pageDevice };
@@ -1360,18 +1335,6 @@ function urgentTip(m) {
   return t ? `<button class="banner warn tip-banner" data-goto="reports:advisor">${icons.bulb}<span><b>${esc(t.title)}</b>${esc(t.body)}</span></button>` : '';
 }
 AFTER.home = () => {
-  const confirmGrouped = $('#confirmGrouped');
-  const preview = state.clockPreview;
-  if (confirmGrouped && preview) confirmGrouped.onclick = () => {
-    if (preview !== state.clockPreview || preview.dev !== device() || state.loading) return;
-    const offset = tzOffset();
-    const clock = matchClock(preview.sample, fmt.iso(preview.sample.ts + 18000000 - offset), offset, state.prefs.staleMin);
-    if (!clock) { refresh(true); return; }
-    if (!store.set(clockKey(preview.dev), clock)) { toast('تعذّر حفظ التوقيت على الهاتف', 'bad'); return; }
-    resetRoute(api);
-    syncMonitor();
-    refresh(true);
-  };
   const check = $('#checkReads');
   if (check) check.onclick = showReadCheck;
   bindGoto();

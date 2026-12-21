@@ -44,6 +44,22 @@ export function groupedPoints(dat) {
   return points;
 }
 
+// الخادم الصيني يأخذ ساعة المحطة المكتوبة ويحوّلها إلى وقت رقمي كأنها بتوقيت الصين (UTC+8).
+// لذلك يتأخر الوقت الرقمي بمقدار (8 ساعات − توقيت المحطة): خمس ساعات في سوريا (UTC+3).
+// هذا فرق ثابت محسوب من توقيت المحطة، لا مستنتج من عمر العينة، فلا يحتاج مطابقة يدوية.
+const SERVER_UTC_MIN = 480;
+export function autoClock(stationUtcMin, offset) {
+  const delta = (SERVER_UTC_MIN - stationUtcMin) * 60000;
+  return delta ? { delta, offset, epoch: true, start: 0, auto: true } : null;
+}
+// عاكس متوقف منذ خمس ساعات قد يشبه عينة حديثة متأخرة الساعة. العينة المتوقفة لا تتقدّم،
+// فلا نؤكد الفرق (للسجل والتنبيهات) إلا بعد عينتين مختلفتين كلتاهما حديثة بعد التصحيح.
+export function confirmClock(clock, raw) {
+  if (clock.confirmed) return clock;
+  if (!clock.start) return { ...clock, start: raw };
+  return raw > clock.start ? { ...clock, confirmed: true } : clock;
+}
+
 // لا نستنتج فرق الساعة من عمر العينة. نطابق وقت السجل الرسمي لنفس العينة حتى الثانية.
 export function matchClock(m, official, offset, staleMin, now = Date.now()) {
   const t = parseTs(official);
@@ -57,14 +73,14 @@ export function matchClock(m, official, offset, staleMin, now = Date.now()) {
 }
 
 export function adjustGrouped(points, clock, offset, staleMin) {
-  if (!clock || clock.offset !== offset || !clock.confirmed) return points;
+  if (!clock || clock.offset !== offset || !(clock.confirmed || clock.auto)) return points;
   const p = points.find(p => p.title === 'Timestamp');
   if (!p || !!p.epoch !== clock.epoch) return points;
   const raw = p.epoch || (parseTs(p.val) + offset);
   if (!raw || Math.floor(raw / 1000) < Math.floor(clock.start / 1000) || !validity(raw, staleMin).stale) return points;
   const epoch = raw + clock.delta;
   if (validity(epoch, staleMin).stale) return points;
-  return points.map(x => x === p ? { ...p, epoch, val: fmt.iso(epoch), adjusted: true } : x);
+  return points.map(x => x === p ? { ...p, epoch, raw, val: fmt.iso(epoch), adjusted: true } : x);
 }
 
 // لا نُعاير استناداً إلى عمر القراءة وحده. يجب تطابق خمس قيم والوقت حتى الثانية.

@@ -6,7 +6,7 @@ import { normalize } from './model.js';
 const routes = new WeakMap();
 export function resetRoute(api) { routes.delete(api); }
 const cooldown = 10 * 60000;
-const label = (client) => ({ shine: 'ShineMonitor', dessWeb: 'DessMonitor Web', dess: 'DessMonitor' })[client.profile];
+const label = (client) => ({ shine: 'ShineMonitor', watchpower: 'خادم WatchPower', dessWeb: 'DessMonitor Web', dess: 'DessMonitor' })[client.profile];
 const same = (a, b) => String(a).trim() === String(b).trim();
 const recoverable = (e) => /^ERR_(SYSTEM_EXCEPTION|SIGN|NOT_FOUND_DEVICE)\b/.test(e.desc || '');
 const reason = (e) => e.desc?.match(/^ERR_[A-Z_]+/)?.[0] ||
@@ -20,23 +20,24 @@ function valid(result, dev, options) {
     throw new ApiError('لا توجد قراءة حديثة صالحة');
 }
 
-export async function readDashboard(api, dev, dates, options = {}) {
-  const active = options.active || (() => true);
+function routeState(api, dev) {
   const key = JSON.stringify([dev.sn, dev.pn, dev.devcode, dev.devaddr]);
   let state = routes.get(api);
   if (state?.key !== key) {
     state = { key, retryAt: 0 };
     routes.set(api, state);
   }
+  return state;
+}
+
+export async function readDashboard(api, dev, dates, options = {}) {
+  const active = options.active || (() => true);
+  const state = routeState(api, dev);
   const read = async (client, device, method = 'regular') => {
     const result = method === 'grouped'
       ? { points: await client.groupedData(device), historical: false }
       : method === 'english' ? { points: await client.lastData(device, 'en'), historical: false }
       : await client.dashboardReading(device, dates);
-    if (method === 'grouped' && !options.clock && active()) {
-      const sn = result.points.find(p => p.title === 'SN')?.val;
-      if (!sn || same(sn, dev.sn)) options.onGrouped?.(result.points);
-    }
     if (method === 'grouped' && options.clock) {
       result.points = adjustGrouped(result.points, options.clock, options.offset, options.staleMin);
     }
@@ -75,6 +76,11 @@ export async function readDashboard(api, dev, dates, options = {}) {
     const notes = [];
     // تغيير لغة طلب القراءة لا يحتاج دخولاً جديداً. لا نعيد محاولة عنوان فشل للتو.
     const tryDess = api.profile === 'dess' && error.desc.startsWith('ERR_SYSTEM_EXCEPTION') && dev.pn && dev.devcode != null;
+    // خادم أعاد السجل الكامل لهذا الجهاز يعيد القراءة بكل حقولها، فنفضّله على القياسات المجمّعة
+    if (state.history) {
+      try { return await read(state.history, dev); }
+      catch (e) { if (!active()) throw e; }
+    }
     if (tryDess && !groupedTried) {
       try { return await read(api, dev, 'grouped'); }
       catch (e) {
@@ -93,7 +99,7 @@ export async function readDashboard(api, dev, dates, options = {}) {
         notes.push('DessMonitor (en) · ' + reason(e));
       }
     }
-    const profiles = api.profile === 'dess' ? ['dess', 'dessWeb', 'shine'] : ['shine', 'dess'];
+    const profiles = api.profile === 'dess' ? ['dess', 'watchpower', 'dessWeb', 'shine'] : ['shine', 'dess'];
     for (const profile of profiles) {
       if (!active()) throw error;
       if (profile === 'shine' && state.noShine) {
@@ -128,8 +134,36 @@ export async function readDashboard(api, dev, dates, options = {}) {
   }
 }
 
-export function readHistory(api, dev, date) {
-  const route = routes.get(api)?.route;
-  if (route && same(route.device.sn, dev.sn)) return route.client.dayHistory(route.device, date);
-  return api.dayHistory(dev, date);
+// السجل مستقل عن القراءة الحية: القياسات المجمّعة لا تحمل سجلاً، فنبحث عن خادم يعيده لنفس الجهاز.
+async function findHistory(api, dev, date, state) {
+  for (const profile of ['watchpower', 'dessWeb']) {
+    const client = new WatchPowerApi({ profile, usr: api.usr, pwdHash: api.pwdHash });
+    try {
+      await client.authenticate();
+      const history = await client.dayHistory(dev, date);
+      // يوم فارغ لا يثبت أن المسار يعمل
+      if (history.rows.length) { state.history = client; return; }
+    } catch { /* نجرب الخادم التالي */ }
+  }
+  state.historyRetryAt = Date.now() + cooldown;
+}
+
+export async function readHistory(api, dev, date) {
+  const state = routeState(api, dev);
+  const route = state.route;
+  if (route && route.method !== 'grouped') return route.client.dayHistory(route.device, date);
+  if (state.history) {
+    try { return await state.history.dayHistory(dev, date); }
+    catch { state.history = null; }
+  }
+  try { return await api.dayHistory(dev, date); }
+  catch (error) {
+    if (api.profile !== 'dess' || !recoverable(error) || !api.usr || !api.pwdHash) throw error;
+    if (!state.finding && Date.now() >= (state.historyRetryAt || 0)) {
+      state.finding = findHistory(api, dev, date, state).finally(() => { state.finding = null; });
+    }
+    await state.finding;
+    if (!state.history) throw error;
+    return state.history.dayHistory(dev, date);
+  }
 }
