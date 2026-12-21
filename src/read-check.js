@@ -18,7 +18,7 @@ export async function checkReads(api, dev, dates, options, report, active) {
   };
   const pointInfo = (points, grouped = false) => {
     const sn = points.find(p => /^sn$/i.test(p.title))?.val;
-    if (sn && String(sn).trim() !== String(dev.sn).trim()) return 'جهاز مختلف';
+    if (grouped && sn && String(sn).trim() !== String(dev.sn).trim()) return 'جهاز مختلف';
     const m = normalize(points, options.staleMin, options.offset);
     const count = [m.soc, m.gridV, m.pvW, m.outW, m.batV].filter(Number.isFinite).length;
     if (grouped && m.ts) {
@@ -39,10 +39,8 @@ export async function checkReads(api, dev, dates, options, report, active) {
   if (api.profile === 'dess') await run('القياسات المجمّعة', async () => pointInfo(await api.groupedData(dev), true));
   const day = async (client, date) => {
     const history = await client.dayHistory(dev, date);
-    const idx = history.titles.findIndex(t => /^sn$/i.test(String(t).trim()));
-    const rows = history.rows.filter(row => row.length === history.titles.length &&
-      (idx < 0 || !row[idx] || String(row[idx]).trim() === String(dev.sn).trim()));
-    const samples = rowsToSamples({ ...history, rows }).filter(s =>
+    // نفس تحويل التقارير، حتى يطابق العدد ما يظهر فيها
+    const samples = rowsToSamples(history).filter(s =>
       [s.soc, s.gridV, s.pvW, s.outW, s.batV].some(Number.isFinite));
     return 'وصلت ' + history.rows.length + ' · صالحة ' + samples.length +
       (samples.length ? ' · آخرها ' + fmt.time(samples[samples.length - 1].ts + options.offset) : '');

@@ -134,10 +134,8 @@ class WatchPowerClient(
         lastData(dev, context = session.profile == "dess")
     } catch (e: ApiException) {
         if (session.profile != "dess" || e.message?.startsWith("ERR_SYSTEM_EXCEPTION") != true) throw e
-        lastData(dev, "en").also { points ->
-            val serial = points.firstOrNull { it.title.trim().equals("SN", true) }?.value?.trim()
-            if (!serial.isNullOrEmpty() && serial != dev.sn) throw ApiException("الرقم التسلسلي غير مطابق")
-        }
+        // SN في الرد رقم الإنفرتر الداخلي وقد يختلف عن رقمه في الحساب، فلا يُقارن
+        lastData(dev, "en")
     }
 
     fun monitorSnapshot(dev: Device, cfg: MonitorConfig, clock: JSONObject?): Snapshot? {

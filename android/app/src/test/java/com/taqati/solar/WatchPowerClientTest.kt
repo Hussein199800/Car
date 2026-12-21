@@ -55,9 +55,9 @@ class WatchPowerClientTest {
         val client = WatchPowerClient(Session("dess", "u", "h", "TOKEN", "SECRET", Long.MAX_VALUE), { url ->
             urls += url
             if (url.contains("i18n=en_US")) """{"err":1,"desc":"ERR_SYSTEM_EXCEPTION"}"""
-            else """{"err":0,"dat":[{"title":"Battery Capacity","val":"18"}]}"""
+            else """{"err":0,"dat":[{"title":"SN","val":"internal"},{"title":"Battery Capacity","val":"18"}]}"""
         })
-        assertEquals(listOf(Point("Battery Capacity", "18")), client.monitorData(Device("p", "s", "2451", "1")))
+        assertEquals(listOf(Point("SN", "internal"), Point("Battery Capacity", "18")), client.monitorData(Device("p", "s", "2451", "1")))
         assertEquals(2, urls.size)
         assertTrue(urls.first().contains("_app_id_=com.taqati.solar"))
         assertTrue(urls.last().endsWith("i18n=en"))

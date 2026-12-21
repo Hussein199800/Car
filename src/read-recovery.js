@@ -12,9 +12,11 @@ const recoverable = (e) => /^ERR_(SYSTEM_EXCEPTION|SIGN|NOT_FOUND_DEVICE)\b/.tes
 const reason = (e) => e.desc?.match(/^ERR_[A-Z_]+/)?.[0] ||
   (e instanceof ApiError && !e.desc && !e.message.includes('ERR_') ? e.message : 'تعذّر الاتصال أو القراءة');
 
-function valid(result, dev, options) {
+function valid(result, dev, options, grouped) {
+  // SN في القراءة العادية رقم الإنفرتر الداخلي، وقد يختلف عن رقمه في الحساب. الطلب نفسه مقيّد بمعرّفات الجهاز.
+  // القياسات المجمّعة وحدها تعيد الرقم المسجّل في الحساب (dat.sn).
   const serial = result.points.find((p) => /^sn$/i.test(String(p.title).trim()))?.val;
-  if (serial && !same(serial, dev.sn)) throw new ApiError('الرقم التسلسلي غير مطابق');
+  if (grouped && serial && !same(serial, dev.sn)) throw new ApiError('الرقم التسلسلي غير مطابق');
   const m = normalize(result.points, options.staleMin, options.offset);
   if (m.stale || ![m.gridV, m.pvW, m.outW, m.soc, m.batV].some(Number.isFinite))
     throw new ApiError('لا توجد قراءة حديثة صالحة');
@@ -41,17 +43,11 @@ export async function readDashboard(api, dev, dates, options = {}) {
     if (method === 'grouped' && options.clock) {
       result.points = adjustGrouped(result.points, options.clock, options.offset, options.staleMin);
     }
-    valid(result, dev, options);
+    valid(result, dev, options, method === 'grouped');
     state.route = { client, device, method, until: state.route?.until ?? Date.now() + cooldown };
     return { ...result, grouped: method === 'grouped', readSource: method === 'grouped' ? 'DessMonitor · القياسات المجمّعة' : method === 'english' ? 'DessMonitor (en)' : label(client) };
   };
   let groupedTried = false;
-  // بعد استئناف التطبيق قد يتغير العميل. جرّب المسار المؤكد أولاً دون تأخير تسجيل دخول بديل.
-  if (!state.route && options.clock && api.profile === 'dess' && dev.sn && dev.pn && dev.devcode != null &&
-      options.clock.confirmed && !state.probed) {
-    state.probed = true;
-    state.route = { client: api, device: dev, method: 'grouped', until: Date.now() + cooldown };
-  }
   if (state.route && state.route.method === 'grouped' && Date.now() >= state.route.until) state.route = null;
   if (state.route) {
     groupedTried = state.route.method === 'grouped';

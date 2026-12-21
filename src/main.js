@@ -50,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.12';
+const VERSION = '4.0.13';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {

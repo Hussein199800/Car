@@ -5,7 +5,8 @@ import { readDashboard, readHistory } from '../../src/read-recovery.js';
 import { fmt } from '../../src/model.js';
 
 const dev = { sn: 'ABC', pn: 'PN', devcode: 2451, devaddr: 1 };
-const sample = (sn = dev.sn, minutes = 1) => ({ points: [
+// رقم الإنفرتر الداخلي يختلف عن رقم الحساب، كما في هاتف المستخدم
+const sample = (sn = 'INTERNAL', minutes = 1) => ({ points: [
   { title: 'Timestamp', val: fmt.iso(Date.now() - minutes * 60000) },
   { title: 'SN', val: sn }, { title: 'Battery Capacity', val: '18' },
 ], historical: false });
@@ -45,16 +46,16 @@ test('secondary session stays separate and is reused for the same device and his
   assert.equal(api.profile, 'dess');
 });
 
-test('wrong device, stale readings, future times and absent data cannot validate a route', async (t) => {
+test('stale readings, future times and absent data cannot validate a route', async (t) => {
   const auth = t.mock.method(WatchPowerApi.prototype, 'authenticate', async () => {});
   t.mock.method(WatchPowerApi.prototype, 'listDevices', async () => [dev]);
-  for (const result of [sample('other'), sample(dev.sn, 60), sample(dev.sn, -10), { points: [] }]) {
+  for (const result of [sample(dev.sn, 60), sample(dev.sn, -10), { points: [] }]) {
     const api = primary();
     const read = t.mock.method(WatchPowerApi.prototype, 'dashboardReading', async () => result);
     for (let i = 0; i < 2; i++) await assert.rejects(readDashboard(api, dev, []), /ShineMonitor/);
     read.mock.restore();
   }
-  assert.equal(auth.mock.callCount(), 12);
+  assert.equal(auth.mock.callCount(), 9);
 });
 
 test('no alternate login after logout, network error or password rejection', async (t) => {
@@ -151,25 +152,28 @@ test('grouped response uses absolute sample time, ignores mismatched units and r
 test('short pages still fetch the full 296 samples and local rows do not count as server readings',async () => {
   const {checkReads} = await import('../../src/read-check.js');
   const api = new WatchPowerApi();
-  api.lastData = failure;
+  api.lastData = async () => sample().points;
   api.groupedData = failure;
   const pages = [];
   api.request = async (_, {page}) => {
     pages.push(page);
-    return {dat:{total:296,title:[{title:'Timestamp'},{title:'Grid Voltage'}],
+    return {dat:{total:296,title:[{title:'Timestamp'},{title:'SN'},{title:'Grid Voltage'}],
       row:Array.from({length:page === 2 ? 96 : 100}, (_,i)=>({
-        field:[fmt.iso(Date.now() - (page*100+i)*290000), '184.6']
+        field:[fmt.iso(Date.now() - (page*100+i)*290000), 'INTERNAL', '184.6']
       }))}};
   };
   const out=[];
   await checkReads(api,dev,['2026-12-11'],{offset:0,staleMin:15},(_,s)=>out.push(s),()=>true);
   assert.deepEqual(pages,[0,1,2]);
+  assert.match(out[0], /1\/5 قياسات/);
   assert.match(out[2], /وصلت 296 · صالحة 296/);
 });
 
 test('grouped readings recover before alternate login cooldown ends', async () => {
   const api = primary();
   api.pwdHash = null;
+  api.groupedData = async () => sample('other', 1).points;
+  await assert.rejects(readDashboard(api, dev, []), /القياسات المجمّعة/);
   api.groupedData = async () => sample(dev.sn, 305).points;
   await assert.rejects(readDashboard(api, dev, []));
   api.groupedData = async () => sample(dev.sn, 5).points;
@@ -291,7 +295,7 @@ test('history comes from the WatchPower app server once, signed with its full co
   const { sha1 } = await import('../../src/api.js');
   const api = primary();
   api.dayHistory = failure;
-  api.groupedData = async () => sample().points;
+  api.groupedData = async () => sample(dev.sn).points;
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url) => {
     const { host, search, searchParams: q } = new URL(url);
@@ -320,4 +324,13 @@ test('failed history discovery keeps the original error and waits before logging
   const auth = t.mock.method(WatchPowerApi.prototype, 'authenticate', async () => failure());
   for (let i = 0; i < 3; i++) await assert.rejects(readHistory(api, dev, '2026-12-11'), { desc: 'ERR_SYSTEM_EXCEPTION' });
   assert.equal(auth.mock.callCount(), 2);
+});
+
+test('a saved clock never makes partial grouped data replace a healthy full reading', async () => {
+  const { autoClock } = await import('../../src/reading-format.js');
+  const api = primary();
+  api.groupedData = assert.fail;
+  api.dashboardReading = async () => sample();
+  const clock = { ...autoClock(180, 0), start: 1, confirmed: true };
+  assert.ok(!(await readDashboard(api, dev, [], { clock, offset: 0, staleMin: 15 })).grouped);
 });
