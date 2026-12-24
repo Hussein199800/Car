@@ -1,3 +1,5 @@
+import { groupedPoints } from './reading-format.js';
+import pkg from '../package.json' with { type: 'json' };
 import { parseTs } from './model.js';
 
 // عميل خوادم WatchPower (منصة DessMonitor / ShineMonitor)
@@ -8,10 +10,21 @@ const COMPANY_KEY = 'bnrl_frRFjEz8Mkn';
 
 export const PROFILES = {
   dess: { base: 'https://api.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
+  dessWeb: { base: 'https://web.dessmonitor.com/public/', authAction: 'authSource', source: '1' },
+  // خادم تطبيق WatchPower نفسه. الأجهزة والحسابات تتبع التطبيق الذي سجّلها، ويحدده _app_id_.
+  // https://github.com/davidsmfreire/shinemonitor-api/blob/main/python/shinemonitor_api/_protocol.py
+  watchpower: {
+    base: 'https://android.shinemonitor.com/public/', authAction: 'authSource', source: '1',
+    context: { i18n: 'en_US', lang: 'en_US', source: '1', _app_client_: 'android', _app_id_: 'wifiapp.volfw.watchpower', _app_version_: '1.0.6.3' },
+  },
   shine: { base: 'https://ios.shinemonitor.com/public/', authAction: 'auth', source: '0' },
 };
 
-const APP = { client: 'web', id: 'taqati-solar', version: '1.0.0' };
+const APP = { _app_client_: 'android', _app_id_: 'com.taqati.solar', _app_version_: pkg.version };
+
+// مسارات بديلة للقراءة فقط: لا تمر منها أوامر التحكم أبداً
+const READ_ONLY = ['dessWeb', 'watchpower'];
+const READ_ACTIONS = ['authSource', 'webQueryDeviceEs', 'queryDeviceLastData', 'queryDeviceDataOneDay'];
 
 // «لا توجد بيانات» من الرمز الخام للخادم، لا من الرسالة المترجمة
 export const isNoRecord = (e) => e?.code === 12 || /NO_RECORD/.test(String(e?.desc || ''));
@@ -113,9 +126,8 @@ export class WatchPowerApi {
       usr: this.usr,
       'company-key': COMPANY_KEY,
       source: p.source,
-      _app_client_: APP.client,
-      _app_id_: APP.id,
-      _app_version_: APP.version,
+      ...APP,
+      ...(this.profile === 'dessWeb' ? { lang: 'en_US' } : {}),
     }, false);
     const dat = res.dat || {};
     if (!dat.token || !dat.secret) throw new ApiError('استجابة دخول غير صالحة', -1);
@@ -127,6 +139,13 @@ export class WatchPowerApi {
   async request(action, params = {}, retry = true) {
     const p = PROFILES[this.profile];
     const isAuth = action === p.authAction;
+    if (READ_ONLY.includes(this.profile) && !READ_ACTIONS.includes(action))
+      throw new ApiError('هذا المسار للقراءة فقط');
+    // سياق التطبيق كاملاً في آخر كل طلب وداخل التوقيع، دون تكرار أي حقل
+    if (p.context) {
+      const own = Object.entries(params).filter(([k]) => !(k in p.context));
+      params = { ...Object.fromEntries(own), ...p.context };
+    }
     if (!isAuth && (!this.token || Date.now() > this.expire - 120000)) await this.authenticate();
 
     const salt = String(Date.now());
@@ -181,6 +200,12 @@ export class WatchPowerApi {
       });
     };
 
+    // واجهة الويب تعرض أجهزة الحساب مباشرة، دون طلب معرّف محطة.
+    if (READ_ONLY.includes(this.profile)) {
+      const r = await this.request('webQueryDeviceEs');
+      (r.dat?.device || []).forEach(add);
+      return devices;
+    }
     let plants = [];
     try {
       const r = await this.request('queryPlants', { pagesize: 50 });
@@ -218,9 +243,22 @@ export class WatchPowerApi {
     return { pn: dev.pn, devcode: dev.devcode, devaddr: dev.devaddr, sn: dev.sn };
   }
 
+  // توثيق المنصة يضع بيانات التطبيق بعد معرّفات الجهاز وداخل التوقيع.
+  async contextualRead(action, dev, extra = {}) {
+    const params = { i18n: 'en_US', ...this.devParams(dev), ...extra, source: PROFILES[this.profile].source, ...APP };
+    return this.request(action, params);
+  }
+
+  async groupedData(dev) {
+    const r = await this.contextualRead('querySPDeviceLastData', dev);
+    return groupedPoints(r.dat);
+  }
+
   // آخر قراءة: مصفوفة من {title, val, unit}
-  async lastData(dev) {
-    const r = await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n: 'en_US' });
+  async lastData(dev, i18n = 'en_US') {
+    const r = this.profile === 'dess' && i18n === 'en_US'
+      ? await this.contextualRead('queryDeviceLastData', dev)
+      : await this.request('queryDeviceLastData', { ...this.devParams(dev), i18n });
     const dat = r.dat;
     if (Array.isArray(dat)) return dat;
     if (Array.isArray(dat?.data)) return dat.data;
@@ -234,6 +272,7 @@ export class WatchPowerApi {
       if ((error.action && error.action !== 'queryDeviceLastData') ||
           !/^ERR_(SYSTEM_EXCEPTION|SIGN)\b/.test(error.desc || '')) throw error;
       const directCode = error.desc.match(/^ERR_[A-Z_]+/)[0];
+      let failure;
       for (const date of dates) {
         let history;
         try {
@@ -242,9 +281,12 @@ export class WatchPowerApi {
           const stage = historyError.action === 'queryDeviceDataOneDay' ? 'سجل اليوم الكامل'
             : historyError.action === PROFILES[this.profile].authAction ? 'تجديد الجلسة' : 'سجل القراءات';
           const reason = historyError.desc?.match(/^ERR_[A-Z_]+/)?.[0] || 'تعذّر الاتصال';
-          const failure = new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
-          if (stage !== 'تجديد الجلسة') failure.desc = historyError.desc;
-          throw failure;
+          const err = new ApiError(`القراءة المباشرة (${directCode}) · ${stage} (${reason})`, historyError.code);
+          if (stage !== 'تجديد الجلسة') err.desc = historyError.desc;
+          failure ||= err;
+          // استثناء الخادم قد يخص يوماً واحداً (كأول دقائق بعد منتصف الليل): نجرّب اليوم التالي في القائمة
+          if (!/^ERR_SYSTEM_EXCEPTION\b/.test(err.desc || '')) throw failure;
+          continue;
         }
         const { titles, rows } = history;
         const index = titles.findIndex((title) => /^(timestamp|time|date)$/i.test(String(title).trim()));
@@ -263,12 +305,24 @@ export class WatchPowerApi {
           return { points, historical: true };
         }
       }
+      if (failure) throw failure;
       throw new ApiError(`القراءة المباشرة (${directCode}) · لا توجد عيّنة مؤرّخة صالحة في سجل اليوم أو الأمس`, error.code);
     }
   }
 
   // سجل يوم كامل: يعيد {titles, rows}
   async dayHistory(dev, date) {
+    if (READ_ONLY.includes(this.profile)) {
+      try {
+        const r = await this.request('queryDeviceDataOneDay', { ...this.devParams(dev), date, i18n: 'en_US' });
+        const titles = (r.dat?.title || []).map(t => t.title);
+        const rows = (r.dat?.row || []).map(r => r.field || []);
+        return { titles, rows };
+      } catch (e) {
+        if (isNoRecord(e)) return { titles: [], rows: [] };
+        throw e;
+      }
+    }
     const titles = [];
     const rows = [];
     for (let page = 0; page < 30; page++) {
@@ -282,9 +336,7 @@ export class WatchPowerApi {
         if (isNoRecord(e)) break;
         if (e.action !== 'queryDeviceDataOneDayPaging' || !/^ERR_SYSTEM_EXCEPTION\b/.test(e.desc)) throw e;
         try {
-          r = await this.request('queryDeviceDataOneDay', {
-            ...this.devParams(dev), date, i18n: 'en_US', source: PROFILES[this.profile].source,
-          });
+          r = await this.contextualRead('queryDeviceDataOneDay', dev, { date });
         } catch (fallbackError) {
           if (isNoRecord(fallbackError) && !rows.length) break;
           throw fallbackError;
@@ -298,7 +350,8 @@ export class WatchPowerApi {
       const batch = dat.row || [];
       batch.forEach((row) => rows.push(row.field || []));
       // بلا total نكمل حتى صفحة ناقصة؛ معه نتوقف عند بلوغه
-      if (wholeDay || batch.length < 200 || (dat.total != null && rows.length >= Number(dat.total))) break;
+      const total = Number(dat.total);
+      if (wholeDay || !batch.length || (total > 0 ? rows.length >= total : batch.length < 200)) break;
     }
     return { titles, rows };
   }

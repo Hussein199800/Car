@@ -1107,3 +1107,10 @@ table.cmp tr.part { opacity: .55; }
 @media (min-width: 600px) { .per-presets { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .stat .alt-cur { display: block; font-style: normal; font-size: calc(12px * var(--fs, 1)); color: var(--mute); margin-top: 2px; }
 .per-t .tr > span:first-child { white-space: nowrap; }
+
+.sheet.read-check { max-height: 88vh; overflow-y: auto; overflow-wrap: anywhere; }
+.read-check [aria-live] p { border-bottom: 1px solid var(--line); padding-bottom: 6px; margin: 8px 0; }
+#checkReads { margin-top: 10px; }
+
+.read-errors { text-align: start; overflow-wrap: anywhere; font-size: .9em; }
+.read-errors summary { cursor: pointer; font-weight: 700; text-align: center; color: var(--txt); }

@@ -222,6 +222,22 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       await page.context().close();
     }
 
+    {
+      const page = await newPage(browser, { api: (action, q) => {
+        if (q.get('_app_id_') === 'wifiapp.volfw.watchpower') return { err: 261, desc: 'ERR_NOT_FOUND_USR' };
+        if (action === 'authSource') return { err: 0, dat: {token: 'web', secret: 'other', expire: 7200} };
+        if (action === 'webQueryDeviceEs') return {err: 0, dat: {device: [DEVICE]}};
+        if (action === 'queryDeviceLastData' && q.get('token') === 'web')
+          return {err: 0, dat: points(Date.now() - 180000, {SN: DEVICE.sn, 'Battery Capacity': '18'})};
+        if (action.startsWith('queryDevice')) return {err: 1, desc: 'ERR_SYSTEM_EXCEPTION'};
+      } });
+      await page.waitForSelector('.dev .dot.on');
+      check('استعادة قراءة الجهاز من واجهة الويب لنفس الخدمة قبل تجربة حساب آخر',
+        (await text(page, '.banner')).includes('DessMonitor Web') && (await text(page, '.ring-txt')).includes('18%') &&
+        page.calls.some(c => c.params.i18n === 'en') && !page.calls.some(c => c.action === 'auth'));
+      await page.context().close();
+    }
+
     // 4) متصل: قراءة قبل دقيقتين
     {
       const page = await newPage(browser, { api: lastData(2) });
@@ -292,6 +308,58 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       check('تطبيق توقيت المحطة المحفوظ', (await text(page, '.dev-sub')).includes('آخر قراءة') && !(await page.$('.banner.off')));
       const offline = await page.evaluate(() => JSON.parse(localStorage.getItem('taqati.log') || '[]').filter((e) => e.cat === 'conn').length);
       check('لا تنبيه انقطاع كاذب بسبب التوقيت', offline === 0);
+      await page.context().close();
+    }
+
+    {
+      let restored = false;
+      const page = await newPage(browser, { viewport: {width: 320, height: 640}, storage: {devPollSec: 5},
+        api: (a) => restored ? lastData(1)(a) : { err: 3, desc: 'ERR_SYSTEM_EXCEPTION(do-not-display)' } });
+      await page.waitForSelector('#checkReads');
+      check('عند غياب المحفوظات تظهر رسالة قصيرة بلا تكرار في الرأس', !(await text(page,'.dev-sub')).includes('ERR_') &&
+        !!await page.$('.read-errors:not([open])') && await noHScroll(page));
+      await page.click('#checkReads');
+      await page.waitForFunction(() => document.querySelectorAll('.read-check [aria-live] p').length === 6);
+      const report = await text(page,'.read-check');
+      check('تشخيص اليوم والأمس لا يسرّب نص الخطأ الخاص', report.includes('ERR_SYSTEM_EXCEPTION (3)') && !report.includes('do-not-display') && !report.includes(DEVICE.sn));
+      await page.click('.read-check button');
+      restored = true;
+      await page.waitForSelector('.dev .dot.on', { timeout: 12000 });
+      check('رجوع الخدمة يزيل الخطأ دون مسح أو تدخل', !await page.$('#retryBtn') && !!await page.$('.flow-card'));
+      await page.context().close();
+    }
+    {
+      const page = await newPage(browser, {api: (a) => a === 'querySPDeviceLastData'
+        ? {err: 0, dat: {gts: String(Date.now()-180000), sn: DEVICE.sn, pars: {bt_: [
+          {id:'bt_grid_voltage',val:'184.6'}, {id:'bt_battery_capacity',val:'44'}, {id:'bt_load_active_power_sole',val:'266'}]}}}
+        : {err: 3, desc:'ERR_SYSTEM_EXCEPTION'}});
+      await page.waitForSelector('.dev .dot.on');
+      check('القياسات المجمّعة تستعيد الشاشة دون تبديل الحساب', (await text(page,'.ring-txt')).includes('44%') &&
+        (await text(page,'.banner')).includes('المجمّعة') && !page.calls.some(c => c.action === 'auth'));
+      await page.context().close();
+    }
+
+    {
+      // سيناريو هاتف المستخدم: القراءة المباشرة والسجل معطلان دائماً، والوقت الرقمي بساعة الصين
+      const lag = (8 * 60 + new Date().getTimezoneOffset()) * 60000;
+      let official = Date.now() - 300000;
+      const page = await newPage(browser, { api: (a) => a === 'querySPDeviceLastData'
+        ? { err: 0, dat: { gts: String(official - lag), sn: DEVICE.sn, pars: { bt_: [
+          { id: 'bt_grid_voltage', val: '212' }, { id: 'bt_battery_capacity', val: '99' }, { id: 'bt_load_active_power_sole', val: '1509' }] } } }
+        : { err: 3, desc: 'ERR_SYSTEM_EXCEPTION' } });
+      const recorded = () => page.evaluate(() => Object.keys(localStorage).some((k) => k.includes('taqati.rec.')));
+      await page.waitForSelector('.dev .dot.on', { timeout: 8000 });
+      check('تثبيت نظيف: القراءة تظهر حيّة دون مطابقة يدوية', (await text(page, '.ring-txt')).includes('99%') &&
+        await page.evaluate((t) => window.__state.model.ts === t, official) && !(await page.$('#confirmGrouped')));
+      check('العينة الأولى لا تُسجَّل قبل تأكيد تقدّم الساعة', !(await recorded()));
+      official += 240000;
+      await page.click('#refreshBtn');
+      await page.waitForFunction((t) => window.__state.model?.ts === t, official);
+      check('العينة الثانية تؤكد الساعة وتُسجَّل', (await recorded()) && await page.evaluate(() => !window.__state.model.provisional));
+      await page.reload();
+      await page.waitForSelector('.dev .dot.on', { timeout: 8000 });
+      check('بعد إعادة الفتح تعود القراءة تلقائياً', await page.evaluate(() => window.__state.model.adjusted && !window.__state.model.provisional));
+      check('بلا أخطاء JavaScript (الساعة التلقائية)', page.errors.length === 0, page.errors.join(' | '));
       await page.context().close();
     }
 
@@ -555,6 +623,8 @@ const noHScroll = (page) => page.evaluate(() => document.documentElement.scrollW
       const page = await newPage(browser, { loggedIn: false });
       await page.route(/geocoding-api\.open-meteo\.com/, (rt) => rt.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ results: [{ name: 'إدلب', admin1: 'محافظة ادلب', country: 'سوريا', latitude: 35.93, longitude: 36.63 }] }) }));
       await page.click('#demoBtn'); await page.waitForSelector('.flow-card');
+      // تثبيت الظهر حتى لا تدخل حالة النهار في نافذة الغروب حسب ساعة خادم الاختبار.
+      await page.clock.setFixedTime(await page.evaluate(() => new Date().setHours(12, 0, 0, 0)));
       // المشهد: كل حالة طقس بسماء وجملة مختلفة ومنطقية
       const scenes = {};
       for (const k of ['clear', 'rain', 'night']) {

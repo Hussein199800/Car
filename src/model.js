@@ -118,7 +118,9 @@ export function normalize(points, staleMin = 15, offsetMs = 0) {
   const x = extract(map);
   // نحوّل وقت القراءة إلى توقيت الهاتف ليظهر صحيحاً للمستخدم
   const rawTs = x.ts;
-  if (x.ts) x.ts += offsetMs;
+  const epoch = points.find((p) => p.title === 'Timestamp' && Number.isFinite(p.epoch))?.epoch;
+  if (epoch) x.ts = epoch;
+  else if (x.ts) x.ts += offsetMs;
   const age = x.ts ? Date.now() - x.ts : null;
   // الخادم يعيد آخر قراءة محفوظة حتى لو كان الإنفرتر مطفأً، لذا نحكم بالاتصال من عمر القراءة
   const stale = validity(x.ts, staleMin).stale;
