@@ -5,5 +5,7 @@
     <string name="package_name">com.taqati.solar</string>
     <string name="custom_url_scheme">com.taqati.solar</string>
     <string name="widget_empty">طاقتي</string>
-    <string name="widget_desc">نسبة البطارية والحمل وإنتاج الألواح</string>
+    <string name="widget_load">حمل البيت</string>
+    <string name="widget_pv">الألواح</string>
+    <string name="widget_desc">نسبة البطارية ومدتها والحمل وإنتاج الألواح</string>
 </resources>
