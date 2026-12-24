@@ -72,7 +72,8 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params
         val out = AlertEvaluator.evaluate(snap, cfg, flags, now)
         // أداة الشاشة الرئيسية تبقى محدّثة والتطبيق مغلق
         val ts = snap.tsRaw?.plus(cfg.tzOffsetMs) ?: 0L
-        TaqatiWidget.push(ctx, WidgetState(snap.soc?.toInt(), snap.batW?.toInt(), snap.outW?.toInt(), snap.pvW?.toInt(), ts <= 0 || now - ts < -ControlEngine.FUTURE_TOLERANCE_MS || now - ts >= cfg.staleMin * 60_000L, ts))
+        val prev = WidgetState.fromJson(prefs.getString("widget", null))
+        TaqatiWidget.push(ctx, WidgetState(snap.soc?.toInt(), snap.batW?.toInt(), snap.outW?.toInt(), snap.pvW?.toInt(), ts <= 0 || now - ts < -ControlEngine.FUTURE_TOLERANCE_MS || now - ts >= cfg.staleMin * 60_000L, ts, prev?.batWh, prev?.cutoff))
         prefs.edit().putString(MonitorStore.FLAGS, out.flags.toString()).apply()
         MonitorStore.queue(ctx, out.alerts, out.faults, dev.sn)
         if (cfg.notify) out.alerts.forEach { notify(ctx, it.title, it.body) }

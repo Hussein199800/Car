@@ -50,7 +50,7 @@ Chart.register({ id: 'replayCursor', afterDraw(chart) {
 } });
 Chart.defaults.font.family = 'Cairo, system-ui, sans-serif';
 
-const VERSION = '4.0.13';
+const VERSION = '4.0.14';
 
 // ================= الحالة =================
 const DEFAULT_PREFS = {
@@ -465,9 +465,9 @@ function openTour() {
 
 // ما الجديد في هذا الإصدار: يظهر مرة واحدة بعد التحديث
 const WHATS_NEW = [
-  'طريقة قراءة إضافية للبطارية والشبكة والحمل والألواح عند تعذر جلب البيانات المعتادة.',
-  'عند فشل التحديث، اضغط «فحص القراءات» لمعرفة حالة الطلبات وسجل اليوم والأمس من الخادم مباشرة.',
-  'تحسين تحميل السجل عندما يعيد الخادم صفحات أصغر من الحجم المطلوب.',
+  'تصميم جديد لأداة الشاشة الرئيسية: حلقة ملونة للبطارية، والحمل والألواح بأرقام كبيرة.',
+  'تعرض الأداة كم تكفي البطارية أو متى تمتلئ، إذا أدخلت سعة البطارية في الإعدادات.',
+  'تتحول الحلقة إلى الأحمر عند انخفاض البطارية، وإلى الرمادي عند انقطاع الاتصال.',
 ];
 function openWhatsNew() {
   store.set('seenVersion', VERSION);
@@ -757,10 +757,14 @@ function loadCache() {
 
 // أداة الشاشة الرئيسية: تُحدَّث مع كل قراءة جديدة (والفحص في الخلفية يحدّثها والتطبيق مغلق)
 function pushWidget(m) {
-  if (state.demo || !m || `${m.ts}:${m.stale}` === state.widgetTs) return;
-  state.widgetTs = `${m.ts}:${m.stale}`;
+  // السعة وحد التفريغ يُرسلان لتحسب الأداة المدة المتبقية كما في الرئيسية
+  const batWh = state.prefs.batteryAh ? Math.round(state.prefs.batteryAh * nominalV(m)) : null;
+  const cutoff = state.prefs.cutoffSoc ?? 20;
+  const key = `${m?.ts}:${m?.stale}:${batWh}:${cutoff}`;
+  if (state.demo || !m || key === state.widgetTs) return;
+  state.widgetTs = key;
   // وقت مجهول يبقى 0 (لا «الآن»): الأداة تكتب «وقت القراءة غير معروف» وتعدّ القراءة غير حية
-  monitor.widget({ soc: m.soc, batW: m.batW, loadW: m.outW, pvW: m.pvW, stale: !!m.stale || !m.ts, at: m.ts || 0 }).catch(() => {});
+  monitor.widget({ soc: m.soc, batW: m.batW, loadW: m.outW, pvW: m.pvW, stale: !!m.stale || !m.ts, at: m.ts || 0, batWh, cutoff }).catch(() => {});
 }
 
 // نقارن المسارين عند تعافي القراءة المباشرة، دون تعطيل عرضها أو تعديل توقيت المحطة.
